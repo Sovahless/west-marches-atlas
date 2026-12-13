@@ -97,6 +97,7 @@ export class WestMarchesPlayerNoteApp extends ApplicationV2 {
   async _onFirstRender(context, options) {
     await super._onFirstRender(context, options);
     canvas?.westMarchesAtlas?.setToolHandler({
+      capturePointer: true,
       onHexDown: (info) => {
         if (!info.cell.explored && !game.user?.isGM) {
           ui.notifications?.warn("Vous ne pouvez épingler une note que sur un hexagone déjà exploré.");
@@ -143,6 +144,10 @@ export class WestMarchesPlayerNoteApp extends ApplicationV2 {
       </div>
     `;
     return wrap;
+  }
+
+  _replaceHTML(result, content, _options) {
+    content.replaceChildren(result);
   }
 
   _onRender(context, options) {

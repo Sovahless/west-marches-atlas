@@ -525,6 +525,7 @@ export async function generateHexBattlemap(overworldScene, wq, wr, { forceNewVar
     ? `${cell.poi.name} (${wq}, ${wr})`
     : `${biomeDef.label} (${wq}, ${wr})`;
 
+  const defaultLevelId = Scene.metadata?.defaultLevelId ?? "defaultLevel0000";
   const battlemapScene = await Scene.create({
     name: sceneName,
     folder: folder?.id ?? null,
@@ -542,7 +543,9 @@ export async function generateHexBattlemap(overworldScene, wq, wr, { forceNewVar
     },
     tokenVision: true,
     fog: { mode: CONST.FOG_EXPLORATION_MODES?.SHARED ?? 2 },
+    initialLevel: defaultLevelId,
     levels: [{
+      _id: defaultLevelId,
       name: "Surface Tactique",
       elevation: { bottom: 0, top: 20 },
       background: { src: bgPath, color: "#14110e" }

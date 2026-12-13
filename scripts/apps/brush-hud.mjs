@@ -62,6 +62,7 @@ export class WestMarchesBrushApp extends ApplicationV2 {
     if (!layer) return;
     layer.setSelectedHex(this.selectedKey);
     layer.setToolHandler({
+      capturePointer: this.mode !== "inspect",
       onHexDown: (info) => this._handleHexPointer(info, true),
       onHexDrag: (info) => this._handleHexPointer(info, false),
       onHexUp: () => this._commitStroke()
@@ -354,6 +355,10 @@ export class WestMarchesBrushApp extends ApplicationV2 {
       ${bodyHtml}
     `;
     return wrap;
+  }
+
+  _replaceHTML(result, content, _options) {
+    content.replaceChildren(result);
   }
 
   _onRender(context, options) {

@@ -128,6 +128,10 @@ export class WestMarchesStudioApp extends ApplicationV2 {
     return wrap;
   }
 
+  _replaceHTML(result, content, _options) {
+    content.replaceChildren(result);
+  }
+
   _onRender(context, options) {
     super._onRender(context, options);
     const el = this.element;
@@ -153,6 +157,7 @@ export class WestMarchesStudioApp extends ApplicationV2 {
         const dims = computeOverworldDimensions(cols, rows, DEFAULT_HEX_SIZE);
         const folder = await ensureOverworldFolder();
 
+        const defaultLevelId = Scene.metadata?.defaultLevelId ?? "defaultLevel0000";
         const scene = await Scene.create({
           name,
           folder: folder?.id ?? null,
@@ -170,7 +175,9 @@ export class WestMarchesStudioApp extends ApplicationV2 {
           },
           tokenVision: false,
           fog: { mode: CONST.FOG_EXPLORATION_MODES?.DISABLED ?? 0 },
+          initialLevel: defaultLevelId,
           levels: [{
+            _id: defaultLevelId,
             name: "Atlas",
             elevation: { bottom: 0, top: 20 },
             background: { color: "#121016" }

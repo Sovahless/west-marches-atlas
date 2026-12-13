@@ -73,6 +73,13 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
   setToolHandler(handler) {
     this._activeTool = handler;
     this._isDragging = false;
+    if (handler?.capturePointer) {
+      this.eventMode = "static";
+      this.hitArea = { contains: () => true };
+    } else {
+      this.eventMode = "passive";
+      this.hitArea = null;
+    }
   }
 
   setSelectedHex(key) {
@@ -240,6 +247,7 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
 
     const onDown = (ev) => {
       if (!this._activeTool || ev.button !== 0) return;
+      if (this._activeTool.capturePointer) ev.stopPropagation();
       const info = this._pointerEventToHex(ev);
       if (!info) return;
       this._isDragging = true;
@@ -248,6 +256,7 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
 
     const onMove = (ev) => {
       if (!this._activeTool) return;
+      if (this._isDragging && this._activeTool.capturePointer) ev.stopPropagation();
       const info = this._pointerEventToHex(ev);
       const nextKey = info?.key ?? null;
       if (nextKey !== this._lastHoverKey) {
@@ -262,10 +271,12 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
 
     const onUp = (ev) => {
       if (!this._isDragging) return;
+      if (this._activeTool?.capturePointer) ev.stopPropagation();
       this._isDragging = false;
       this._activeTool?.onHexUp?.(ev);
     };
 
+    this.on("pointerdown", onDown);
     canvas.stage.on("pointerdown", onDown);
     canvas.stage.on("pointermove", onMove);
     canvas.stage.on("pointerup", onUp);
@@ -274,12 +285,15 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
   }
 
   _unbindStageEvents() {
-    if (!this._boundPointerHandlers || !canvas?.stage) return;
+    if (!this._boundPointerHandlers) return;
     const { onDown, onMove, onUp } = this._boundPointerHandlers;
-    canvas.stage.off("pointerdown", onDown);
-    canvas.stage.off("pointermove", onMove);
-    canvas.stage.off("pointerup", onUp);
-    canvas.stage.off("pointerupoutside", onUp);
+    this.off("pointerdown", onDown);
+    if (canvas?.stage) {
+      canvas.stage.off("pointerdown", onDown);
+      canvas.stage.off("pointermove", onMove);
+      canvas.stage.off("pointerup", onUp);
+      canvas.stage.off("pointerupoutside", onUp);
+    }
     this._boundPointerHandlers = null;
   }
 }
