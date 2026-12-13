@@ -1,0 +1,207 @@
+/**
+ * West Marches Atlas — Offscreen Canvas Background Baker
+ *
+ * Security & Anti-Metagame Guarantee:
+ * Renders ONLY `explored` hexes (biome art, rivers, roads, POI medallions) into the Scene Level's background `.webp`!
+ * Unexplored hexes are baked with `fog_unexplored.webp` so players never download hidden world tiles or inspect hidden POIs.
+ * Alternates `_a.webp` / `_b.webp` filenames to defeat Foundry/PIXI v7 texture caching on every re-bake.
+ */
+
+import {
+  ASSET_ROOT,
+  HEX_DIRS,
+  MODULE_ID,
+  POIS,
+  TWO_OVER_SQRT3,
+  cellKey,
+  hexCenterPixel,
+  offsetToWorldAxial
+} from "../constants.mjs";
+import { iterateWorldGrid } from "./world-gen.mjs";
+
+const IMG_CACHE = new Map();
+
+export async function loadImageCached(src) {
+  if (IMG_CACHE.has(src)) return IMG_CACHE.get(src);
+  const p = new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = (err) => {
+      IMG_CACHE.delete(src);
+      reject(err);
+    };
+    img.src = src;
+  });
+  IMG_CACHE.set(src, p);
+  return p;
+}
+
+function edgeMidpoint(cx, cy, size, dirIdx) {
+  const rad = (HEX_DIRS[dirIdx].angleDeg * Math.PI) / 180;
+  // Pointy-top apothem (center to edge midpoint) is size / 2!
+  const r = size * 0.5;
+  return {
+    x: cx + Math.cos(rad) * r,
+    y: cy + Math.sin(rad) * r
+  };
+}
+
+function strokeNetworkLines(ctx, dirs, cx, cy, size, isRiver) {
+  if (!dirs || !dirs.length) return;
+  const pts = dirs.map((d) => edgeMidpoint(cx, cy, size, d));
+
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  const drawCurvePass = (width, color) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    if (pts.length === 1) {
+      ctx.moveTo(pts[0].x, pts[0].y);
+      ctx.lineTo(cx, cy);
+    } else if (pts.length === 2) {
+      ctx.moveTo(pts[0].x, pts[0].y);
+      ctx.quadraticCurveTo(cx, cy, pts[1].x, pts[1].y);
+    } else {
+      for (const p of pts) {
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(cx, cy);
+      }
+    }
+    ctx.stroke();
+  };
+
+  if (isRiver) {
+    drawCurvePass(Math.max(10, size * 0.085), "rgba(28, 36, 44, 0.72)");
+    drawCurvePass(Math.max(6, size * 0.056), "#228be6");
+    drawCurvePass(Math.max(2, size * 0.022), "rgba(186, 230, 253, 0.72)");
+  } else {
+    drawCurvePass(Math.max(7, size * 0.055), "rgba(42, 28, 16, 0.78)");
+    drawCurvePass(Math.max(4, size * 0.034), "#d6b07a");
+  }
+
+  ctx.restore();
+}
+
+async function ensureUploadDirectory(dirPath) {
+  const parts = dirPath.split("/").filter(Boolean);
+  let cur = "";
+  const FP = foundry.applications.apps.FilePicker.implementation;
+  for (const part of parts) {
+    cur = cur ? `${cur}/${part}` : part;
+    try {
+      await FP.browse("data", cur);
+    } catch {
+      await FP.createDirectory("data", cur).catch(() => {});
+    }
+  }
+}
+
+/**
+ * Composite the explored Overworld map to WebP, upload it to world data storage,
+ * and assign it to the Scene's first `Level` (`background.src`).
+ */
+export async function bakeOverworldBackground(scene) {
+  if (!scene || !game.user?.isGM) return null;
+  const world = scene.getFlag(MODULE_ID, "world");
+  const cells = scene.getFlag(MODULE_ID, "cells");
+  if (!world || !cells) return null;
+
+  const state = { world, cells };
+  const hexSize = world.hexSize || 180;
+  const hexW = hexSize;
+  const hexH = hexSize * TWO_OVER_SQRT3;
+
+  const canvasEl = document.createElement("canvas");
+  canvasEl.width = scene.width;
+  canvasEl.height = scene.height;
+  const ctx = canvasEl.getContext("2d");
+
+  // Parchment/slate ocean outer frame
+  ctx.fillStyle = "#121016";
+  ctx.fillRect(0, 0, canvasEl.width, canvasEl.height);
+
+  // Preload needed textures in parallel
+  const entries = iterateWorldGrid(state);
+  const srcs = new Set([`${ASSET_ROOT}/hexes/fog_unexplored.webp`]);
+  for (const { cell } of entries) {
+    if (cell.explored) {
+      srcs.add(`${ASSET_ROOT}/hexes/${cell.biome}_0${cell.variant || 1}.webp`);
+      if (cell.poi) {
+        const icon = POIS[cell.poi.type]?.icon;
+        if (icon) srcs.add(icon);
+      }
+    }
+  }
+  await Promise.all(Array.from(srcs).map((s) => loadImageCached(s).catch(() => null)));
+
+  const fogImg = await loadImageCached(`${ASSET_ROOT}/hexes/fog_unexplored.webp`).catch(() => null);
+  const drawW = hexW * 1.015;
+  const drawH = hexH * 1.015;
+
+  // Pass 1: Hex terrain or Exploration Fog
+  for (const { cell, center } of entries) {
+    const imgSrc = cell.explored
+      ? `${ASSET_ROOT}/hexes/${cell.biome}_0${cell.variant || 1}.webp`
+      : `${ASSET_ROOT}/hexes/fog_unexplored.webp`;
+    const img = await loadImageCached(imgSrc).catch(() => fogImg);
+    if (img) {
+      ctx.drawImage(img, center.x - drawW * 0.5, center.y - drawH * 0.5, drawW, drawH);
+    }
+  }
+
+  // Pass 2: Rivers & Roads strictly on EXPLORED hexes
+  for (const { cell, center } of entries) {
+    if (!cell.explored) continue;
+    if (cell.rivers?.length) strokeNetworkLines(ctx, cell.rivers, center.x, center.y, hexSize, true);
+    if (cell.roads?.length) strokeNetworkLines(ctx, cell.roads, center.x, center.y, hexSize, false);
+  }
+
+  // Pass 3: POI Cartographer Medallion Stamps strictly on EXPLORED hexes
+  for (const { cell, center } of entries) {
+    if (!cell.explored || !cell.poi) continue;
+    const iconSrc = POIS[cell.poi.type]?.icon;
+    if (!iconSrc) continue;
+    const iconImg = await loadImageCached(iconSrc).catch(() => null);
+    if (iconImg) {
+      const iconSize = hexSize * 0.44;
+      ctx.drawImage(iconImg, center.x - iconSize * 0.5, center.y - iconSize * 0.62, iconSize, iconSize);
+    }
+  }
+
+  // Encode WebP Blob & upload with alternating _a/_b filename for instant PIXI texture refresh
+  const blob = await new Promise((resolve) => canvasEl.toBlob(resolve, "image/webp", 0.90));
+  const worldId = game.world?.id || "default";
+  const uploadDir = `worlds/${worldId}/west-marches-atlas`;
+  await ensureUploadDirectory(uploadDir);
+
+  const prevSlot = scene.getFlag(MODULE_ID, "bakeSlot") === "a" ? "b" : "a";
+  const fileName = `overworld_${scene.id}_${prevSlot}.webp`;
+  const file = new File([blob], fileName, { type: "image/webp" });
+
+  const uploadRes = await foundry.applications.apps.FilePicker.implementation.upload(
+    "data",
+    uploadDir,
+    file,
+    {},
+    { notify: false }
+  );
+  const uploadedPath = uploadRes?.path || `${uploadDir}/${fileName}`;
+
+  await scene.setFlag(MODULE_ID, "bakeSlot", prevSlot);
+
+  // Update Foundry v14 Level#background.src
+  const level = scene.firstLevel ?? scene.initialLevel;
+  if (level) {
+    await scene.updateEmbeddedDocuments("Level", [{
+      _id: level.id,
+      "background.src": uploadedPath,
+      "background.color": "#121016"
+    }]);
+  }
+
+  return uploadedPath;
+}

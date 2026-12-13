@@ -1,0 +1,276 @@
+/* West Marches: Generative Atlas & Battlemaps — CSS */
+@layer west-marches-atlas {
+  .wma-app .window-content {
+    background: linear-gradient(160deg, #121016 0%, #19151d 55%, #110f14 100%);
+    color: #efe7d6;
+    font-size: 13px;
+    padding: 10px 12px;
+  }
+
+  .wma-section {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(212, 175, 55, 0.25);
+    border-radius: 7px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+  }
+
+  .wma-section-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #eab308;
+    margin: 0 0 8px 0;
+    border-bottom: 1px solid rgba(212, 175, 55, 0.2);
+    padding-bottom: 4px;
+  }
+
+  .wma-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 8px;
+  }
+
+  .wma-field-row {
+    display: flex;
+    gap: 8px;
+    align-items: flex-end;
+  }
+
+  .wma-field-row > * {
+    flex: 1;
+  }
+
+  .wma-field label {
+    font-size: 11px;
+    font-weight: 600;
+    color: #d6cbb5;
+  }
+
+  .wma-app input[type="text"],
+  .wma-app input[type="number"],
+  .wma-app select,
+  .wma-app textarea {
+    background: rgba(0, 0, 0, 0.45);
+    border: 1px solid rgba(212, 175, 55, 0.3);
+    border-radius: 5px;
+    color: #f8f3e8;
+    padding: 5px 8px;
+    font-size: 12px;
+  }
+
+  .wma-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: 5px;
+    border: 1px solid rgba(212, 175, 55, 0.45);
+    background: rgba(212, 175, 55, 0.14);
+    color: #fef3c7;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 140ms ease, transform 120ms ease, border-color 140ms ease;
+  }
+
+  .wma-btn:hover,
+  .wma-btn.is-active {
+    background: rgba(212, 175, 55, 0.28);
+    border-color: #facc15;
+    transform: translateY(-1px);
+  }
+
+  .wma-btn-primary {
+    width: 100%;
+    background: linear-gradient(135deg, #b45309, #d97706);
+    border-color: #fbbf24;
+    color: #fffbeb;
+    font-size: 13px;
+    padding: 8px 12px;
+  }
+
+  .wma-btn-primary:hover {
+    background: linear-gradient(135deg, #d97706, #f59e0b);
+  }
+
+  .wma-btn-danger {
+    border-color: rgba(239, 68, 68, 0.55);
+    background: rgba(185, 28, 28, 0.24);
+    color: #fecaca;
+  }
+
+  .wma-btn-danger:hover {
+    background: rgba(220, 38, 38, 0.38);
+  }
+
+  .wma-expand-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    margin-top: 6px;
+  }
+
+  /* GM Brush HUD */
+  .wma-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+    margin-bottom: 8px;
+  }
+
+  .wma-tab {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 5px 6px;
+    border-radius: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(0, 0, 0, 0.32);
+    color: #cbd5e1;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .wma-tab.is-active {
+    background: rgba(234, 179, 8, 0.24);
+    border-color: #facc15;
+    color: #fef08a;
+  }
+
+  .wma-swatch-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 5px;
+  }
+
+  .wma-swatch {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    padding: 5px 4px;
+    border-radius: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(0, 0, 0, 0.34);
+    color: #e5e7eb;
+    font-size: 10px;
+    text-align: center;
+    cursor: pointer;
+  }
+
+  .wma-swatch img {
+    width: 34px;
+    height: 38px;
+    object-fit: contain;
+  }
+
+  .wma-swatch.is-selected {
+    border-color: #facc15;
+    background: rgba(234, 179, 8, 0.22);
+    box-shadow: 0 0 8px rgba(250, 204, 21, 0.25);
+  }
+
+  .wma-inspector-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 8px;
+  }
+
+  .wma-inspector-thumb {
+    width: 48px;
+    height: 55px;
+    object-fit: contain;
+    flex-shrink: 0;
+  }
+
+  .wma-pill-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin: 6px 0;
+  }
+
+  .wma-pill {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    color: #e2e8f0;
+  }
+
+  .wma-pill.is-gold {
+    border-color: rgba(250, 204, 21, 0.6);
+    color: #fde047;
+    background: rgba(161, 98, 7, 0.25);
+  }
+
+  .wma-pill.is-green {
+    border-color: rgba(74, 222, 128, 0.55);
+    color: #86efac;
+    background: rgba(22, 101, 52, 0.28);
+  }
+
+  .wma-pill.is-red {
+    border-color: rgba(248, 113, 113, 0.55);
+    color: #fca5a5;
+    background: rgba(153, 27, 27, 0.28);
+  }
+
+  .wma-muted {
+    font-size: 11px;
+    color: #a8a29e;
+    margin: 3px 0;
+  }
+
+  /* Discovery Chat Card */
+  .wma-chat-card {
+    border-radius: 7px;
+    border: 1.5px solid #d97706;
+    background: linear-gradient(150deg, #17131d 0%, #221b2b 100%);
+    padding: 9px 11px;
+    color: #f5efe2;
+    font-size: 12.5px;
+  }
+
+  .wma-chat-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border-bottom: 1px solid rgba(217, 119, 6, 0.35);
+    padding-bottom: 5px;
+    margin-bottom: 6px;
+  }
+
+  .wma-chat-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 800;
+    color: #fbbf24;
+  }
+
+  .wma-chat-actions {
+    display: flex;
+    gap: 6px;
+    margin-top: 7px;
+  }
+
+  .wma-chat-actions .wma-btn {
+    flex: 1;
+    font-size: 11px;
+    padding: 4px 7px;
+  }
+}

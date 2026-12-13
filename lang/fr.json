@@ -1,0 +1,87 @@
+{
+  "WMA": {
+    "Title": "Atlas West Marches",
+    "Controls": {
+      "Studio": "Studio West Marches (Générer / Étendre)",
+      "BrushHud": "Éditeur au Pinceau & Inspecteur d'Hex",
+      "PlayerNote": "Épingler une Note d'Expédition",
+      "ReturnOverworld": "Retour à l'Atlas West Marches"
+    },
+    "Settings": {
+      "AutoRevealName": "Révélation auto au déplacement du pion",
+      "AutoRevealHint": "Lorsque le pion d'un joueur entre dans un hexagone inexploré sur une carte West Marches, le révèle automatiquement et débloque son Journal/Marqueur.",
+      "RevealNeighborsName": "Révéler aussi les 6 hexagones adjacents",
+      "RevealNeighborsHint": "Si activé, entrer dans un hexagone révèle également les 6 cases voisines (vision lointaine).",
+      "ShowCoordsName": "Afficher les coordonnées sur les hexagones",
+      "ShowCoordsHint": "Affiche les coordonnées (q, r) au-dessus des hexagones de la carte West Marches.",
+      "GmXrayName": "Rayons X MJ (Voir sous le brouillard)",
+      "GmXrayHint": "Permet au MJ de voir les biomes, rivières, routes et POIs cachés sous le brouillard d'exploration."
+    },
+    "Biomes": {
+      "deep_ocean": "Océan Profond",
+      "coast": "Eaux Côtières",
+      "plains": "Plaines",
+      "forest": "Forêt Dense",
+      "taiga": "Taïga Boréale",
+      "hills": "Collines Rocheuses",
+      "mountains": "Montagnes",
+      "snow_peaks": "Pics Enneigés",
+      "swamp": "Marais Putride",
+      "desert": "Désert Aride",
+      "badlands": "Terres Volcaniques",
+      "corrupted": "Terres Corrompues"
+    },
+    "POIs": {
+      "hub_bastion": "Bastion (Hub de Départ)",
+      "village": "Village Frontalier",
+      "camp": "Campement",
+      "watchtower": "Tour de Guet",
+      "ruins": "Ruines Anciennes",
+      "dungeon_cave": "Grotte / Donjon",
+      "shrine": "Sanctuaire Mystique",
+      "lair": "Antre de Monstre"
+    },
+    "Presets": {
+      "frontier": "Marches Frontalières (Recommandé)",
+      "continent": "Continent & Côtes",
+      "archipelago": "Archipel & Îles",
+      "inland": "Terres Intérieures Sauvages"
+    },
+    "Studio": {
+      "Title": "Studio West Marches — Générateur d'Atlas",
+      "SectionNew": "Nouvelle Carte West Marches",
+      "RegionName": "Nom de la région",
+      "DefaultRegionName": "Les Marches Sauvages",
+      "Seed": "Seed du monde",
+      "RandomSeed": "Aléatoire",
+      "Preset": "Preset géographique",
+      "GridSize": "Taille initiale",
+      "SizeSmall": "19 × 15 hexagones (285 cases)",
+      "SizeMedium": "25 × 19 hexagones (475 cases)",
+      "SizeLarge": "33 × 25 hexagones (825 cases)",
+      "PoiDensity": "Densité des Points d'Intérêt",
+      "HubName": "Nom du Bastion de départ",
+      "DefaultHubName": "Bastion d'Avant-Garde",
+      "GenerateBtn": "Générer la Carte West Marches",
+      "SectionExpand": "Extension Hybride à Seed (Carte Active)",
+      "ExpandHint": "Ajoute +6 rangées ou colonnes depuis la même Seed sans déplacer les lieux existants ni casser vos modifications.",
+      "ExpandNorth": "Nord (+6)",
+      "ExpandSouth": "Sud (+6)",
+      "ExpandWest": "Ouest (+6)",
+      "ExpandEast": "Est (+6)",
+      "ExpandAll": "Tout Autour (+6)",
+      "NoOverworldActive": "Ouvrez ou générez une scène West Marches pour débloquer l'extension de chunks."
+    },
+    "Brush": {
+      "Title": "Éditeur & Inspecteur West Marches",
+      "Modes": {
+        "inspect": "Inspecter",
+        "biome": "Biomes",
+        "link": "Rivières/Routes",
+        "poi": "POIs",
+        "fog": "Brouillard",
+        "lock": "Verrou/Zone"
+      }
+    }
+  }
+}

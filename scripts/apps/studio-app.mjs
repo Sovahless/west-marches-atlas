@@ -1,0 +1,253 @@
+/**
+ * West Marches Atlas — World Generator & Hybrid +6 Chunk Expansion Studio (Foundry v14 ApplicationV2)
+ */
+
+import { DEFAULT_HEX_SIZE, MODULE_ID, computeOverworldDimensions } from "../constants.mjs";
+import { bakeOverworldBackground } from "../generator/overworld-baker.mjs";
+import { syncWorldJournalsAndNotes } from "../generator/poi-gen.mjs";
+import { expandWorldData, generateWorldData } from "../generator/world-gen.mjs";
+
+const { ApplicationV2 } = foundry.applications.api;
+
+function randomSeedString() {
+  const words = ["Valombre", "Cendreval", "Brumecimes", "Rocnoir", "Sauvage", "Aubefer", "Givrelame", "Epine"];
+  const w = words[Math.floor(Math.random() * words.length)];
+  const n = Math.floor(1000 + Math.random() * 9000);
+  return `${w}-${n}`;
+}
+
+async function ensureOverworldFolder() {
+  let folder = game.folders?.find((f) => f.type === "Scene" && f.name === "Atlas West Marches");
+  if (!folder && game.user?.isGM) {
+    folder = await Folder.create({ name: "Atlas West Marches", type: "Scene", color: "#b45309", sorting: "a" });
+  }
+  return folder ?? null;
+}
+
+export class WestMarchesStudioApp extends ApplicationV2 {
+  static DEFAULT_OPTIONS = {
+    id: "west-marches-studio",
+    classes: ["wma-app", "wma-studio"],
+    tag: "div",
+    window: {
+      title: "WMA.Studio.Title",
+      icon: "fa-solid fa-compass",
+      resizable: false
+    },
+    position: {
+      width: 450,
+      height: "auto"
+    }
+  };
+
+  async _renderHTML() {
+    const activeScene = canvas?.scene;
+    const isOverworld = Boolean(activeScene?.getFlag(MODULE_ID, "isOverworld"));
+    const world = isOverworld ? activeScene.getFlag(MODULE_ID, "world") : null;
+
+    const wrap = document.createElement("div");
+    wrap.innerHTML = `
+      <div class="wma-section">
+        <div class="wma-section-title"><i class="fa-solid fa-map"></i> Nouvelle Carte West Marches</div>
+        <div class="wma-field">
+          <label for="wma-region-name">Nom de la région</label>
+          <input type="text" id="wma-region-name" value="Les Marches Sauvages">
+        </div>
+        <div class="wma-field-row">
+          <div class="wma-field">
+            <label for="wma-seed">Seed du monde</label>
+            <input type="text" id="wma-seed" value="${randomSeedString()}">
+          </div>
+          <div class="wma-field" style="flex:0 0 auto;">
+            <button type="button" class="wma-btn" data-action="rollSeed" title="Seed aléatoire">
+              <i class="fa-solid fa-dice"></i> Aléatoire
+            </button>
+          </div>
+        </div>
+        <div class="wma-field-row">
+          <div class="wma-field">
+            <label for="wma-preset">Preset géographique</label>
+            <select id="wma-preset">
+              <option value="frontier" selected>Marches Frontalières (Recommandé)</option>
+              <option value="continent">Continent &amp; Côtes</option>
+              <option value="archipelago">Archipel &amp; Îles</option>
+              <option value="inland">Terres Intérieures Sauvages</option>
+            </select>
+          </div>
+          <div class="wma-field">
+            <label for="wma-size">Taille initiale</label>
+            <select id="wma-size">
+              <option value="19x15">19 × 15 hexes (285)</option>
+              <option value="25x19" selected>25 × 19 hexes (475)</option>
+              <option value="33x25">33 × 25 hexes (825)</option>
+            </select>
+          </div>
+        </div>
+        <div class="wma-field-row">
+          <div class="wma-field">
+            <label for="wma-hub-name">Bastion de départ (0, 0)</label>
+            <input type="text" id="wma-hub-name" value="Bastion d'Avant-Garde">
+          </div>
+          <div class="wma-field">
+            <label for="wma-poi-density">Densité de POIs</label>
+            <select id="wma-poi-density">
+              <option value="0.6">Faible (0.6×)</option>
+              <option value="1.0" selected>Normale (1.0×)</option>
+              <option value="1.5">Riche (1.5×)</option>
+            </select>
+          </div>
+        </div>
+        <button type="button" class="wma-btn wma-btn-primary" data-action="generateWorld">
+          <i class="fa-solid fa-wand-magic-sparkles"></i> Générer la Carte West Marches
+        </button>
+      </div>
+
+      <div class="wma-section">
+        <div class="wma-section-title"><i class="fa-solid fa-up-right-and-down-left-from-center"></i> Extension Hybride à Seed (Carte Active)</div>
+        ${isOverworld && world ? `
+          <p class="wma-muted">
+            Carte active : <strong>${foundry.utils.escapeHTML(activeScene.name)}</strong> (${world.cols} × ${world.rows} hexes &bull; Seed <code>${foundry.utils.escapeHTML(world.seed)}</code>).<br>
+            Ajoute +6 rangées/colonnes depuis la même Seed sans toucher à vos lieux existants.
+          </p>
+          <div class="wma-expand-grid">
+            <div></div>
+            <button type="button" class="wma-btn" data-expand="north"><i class="fa-solid fa-arrow-up"></i> Nord (+6)</button>
+            <div></div>
+            <button type="button" class="wma-btn" data-expand="west"><i class="fa-solid fa-arrow-left"></i> Ouest (+6)</button>
+            <button type="button" class="wma-btn" data-expand="all"><i class="fa-solid fa-maximize"></i> Tout (+6)</button>
+            <button type="button" class="wma-btn" data-expand="east"><i class="fa-solid fa-arrow-right"></i> Est (+6)</button>
+            <div></div>
+            <button type="button" class="wma-btn" data-expand="south"><i class="fa-solid fa-arrow-down"></i> Sud (+6)</button>
+            <div></div>
+          </div>
+        ` : `
+          <p class="wma-muted">Ouvrez ou générez d'abord une scène West Marches pour débloquer l'extension de chunks.</p>
+        `}
+      </div>
+    `;
+    return wrap;
+  }
+
+  _onRender(context, options) {
+    super._onRender(context, options);
+    const el = this.element;
+
+    el.querySelector('[data-action="rollSeed"]')?.addEventListener("click", () => {
+      const inp = el.querySelector("#wma-seed");
+      if (inp) inp.value = randomSeedString();
+    });
+
+    el.querySelector('[data-action="generateWorld"]')?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      try {
+        const name = el.querySelector("#wma-region-name")?.value?.trim() || "Les Marches Sauvages";
+        const seed = el.querySelector("#wma-seed")?.value?.trim() || randomSeedString();
+        const preset = el.querySelector("#wma-preset")?.value || "frontier";
+        const [cols, rows] = (el.querySelector("#wma-size")?.value || "25x19").split("x").map(Number);
+        const poiDensity = Number(el.querySelector("#wma-poi-density")?.value || 1.0);
+        const hubName = el.querySelector("#wma-hub-name")?.value?.trim() || "Bastion d'Avant-Garde";
+
+        ui.notifications?.info("Génération de l'Atlas West Marches et cuisson de la carte...");
+        const state = generateWorldData({ seed, cols, rows, preset, poiDensity, hubName, hexSize: DEFAULT_HEX_SIZE });
+        const dims = computeOverworldDimensions(cols, rows, DEFAULT_HEX_SIZE);
+        const folder = await ensureOverworldFolder();
+
+        const scene = await Scene.create({
+          name,
+          folder: folder?.id ?? null,
+          navigation: true,
+          width: dims.width,
+          height: dims.height,
+          padding: 0,
+          grid: {
+            type: CONST.GRID_TYPES.HEXODDR,
+            size: DEFAULT_HEX_SIZE,
+            distance: 6,
+            units: "mi",
+            alpha: 0.25,
+            color: "#1e1610"
+          },
+          tokenVision: false,
+          fog: { mode: CONST.FOG_EXPLORATION_MODES?.DISABLED ?? 0 },
+          levels: [{
+            name: "Atlas",
+            elevation: { bottom: 0, top: 20 },
+            background: { color: "#121016" }
+          }],
+          flags: {
+            [MODULE_ID]: {
+              isOverworld: true,
+              world: state.world,
+              cells: state.cells
+            }
+          }
+        });
+
+        await syncWorldJournalsAndNotes(scene, state);
+        await bakeOverworldBackground(scene);
+        await scene.view();
+        ui.notifications?.info(`Atlas "${name}" créé (${Object.keys(state.cells).length} hexagones) !`);
+        this.render({ force: true });
+      } catch (err) {
+        console.error("West Marches Atlas | World generation error:", err);
+        ui.notifications?.error(`Erreur lors de la génération : ${err.message}`);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    for (const expBtn of el.querySelectorAll("[data-expand]")) {
+      expBtn.addEventListener("click", async () => {
+        const direction = expBtn.dataset.expand;
+        const scene = canvas?.scene;
+        if (!scene?.getFlag(MODULE_ID, "isOverworld")) return;
+
+        expBtn.disabled = true;
+        try {
+          const oldState = {
+            world: scene.getFlag(MODULE_ID, "world"),
+            cells: scene.getFlag(MODULE_ID, "cells")
+          };
+          const { state, shiftDelta, addedCount } = expandWorldData(oldState, direction);
+          const dims = computeOverworldDimensions(state.world.cols, state.world.rows, state.world.hexSize);
+
+          await scene.update({
+            width: dims.width,
+            height: dims.height,
+            [`flags.${MODULE_ID}.world`]: state.world,
+            [`flags.${MODULE_ID}.cells`]: state.cells
+          });
+
+          // If expanded North or West, shift all existing tokens, notes, drawings & tiles identically
+          if (shiftDelta.dx !== 0 || shiftDelta.dy !== 0) {
+            const shiftCollection = async (embeddedName) => {
+              const col = scene.getEmbeddedCollection(embeddedName);
+              const updates = col.map((doc) => ({
+                _id: doc.id,
+                x: Math.round((doc.x ?? 0) + shiftDelta.dx),
+                y: Math.round((doc.y ?? 0) + shiftDelta.dy)
+              }));
+              if (updates.length) await scene.updateEmbeddedDocuments(embeddedName, updates).catch(() => {});
+            };
+            await shiftCollection("Token");
+            await shiftCollection("Note");
+            await shiftCollection("Drawing");
+            await shiftCollection("Tile");
+          }
+
+          await syncWorldJournalsAndNotes(scene, state);
+          await bakeOverworldBackground(scene);
+          canvas.westMarchesAtlas?.refreshOverlay();
+          ui.notifications?.info(`Extension (${direction}) réussie : +${addedCount} nouveaux hexagones générés !`);
+          this.render({ force: true });
+        } catch (err) {
+          console.error("West Marches Atlas | Expansion error:", err);
+          ui.notifications?.error(`Erreur d'extension : ${err.message}`);
+        } finally {
+          expBtn.disabled = false;
+        }
+      });
+    }
+  }
+}

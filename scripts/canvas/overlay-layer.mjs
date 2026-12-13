@@ -1,0 +1,285 @@
+/**
+ * West Marches Atlas — Custom Foundry v14 CanvasLayer (group: "interface")
+ *
+ * Handles:
+ * - GM X-ray under-fog overlay (so the GM sees unexplored biomes, rivers, roads & POIs while players see fog)
+ * - Live 60 FPS brush preview during pointer drag before batched flag commit + background bake
+ * - Optional (q, r) coordinates & GM 🔒 lock indicators
+ * - Interactive canvas hover highlight & click/drag pointer callbacks for GM Brush HUD & Player Note picker
+ */
+
+import {
+  ASSET_ROOT,
+  HEX_DIRS,
+  MODULE_ID,
+  POIS,
+  TWO_OVER_SQRT3,
+  cellKey,
+  hexCenterPixel,
+  hexVertices,
+  offsetToWorldAxial,
+  pixelToOffsetOddR,
+  worldAxialToOffset
+} from "../constants.mjs";
+import { iterateWorldGrid } from "../generator/world-gen.mjs";
+
+export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
+  static get layerOptions() {
+    return foundry.utils.mergeObject(super.layerOptions, {
+      name: "westMarchesAtlas",
+      zIndex: 550
+    });
+  }
+
+  constructor() {
+    super();
+    this.xrayContainer = null;
+    this.previewGraphics = null;
+    this.labelsContainer = null;
+    this.highlightGraphics = null;
+
+    this._activeTool = null; // { mode, onHexDown, onHexDrag, onHexUp, onHover }
+    this._isDragging = false;
+    this._lastHoverKey = null;
+    this._selectedKey = null;
+    this._boundPointerHandlers = null;
+  }
+
+  async _draw(options) {
+    await super._draw(options);
+    this.xrayContainer = this.addChild(new PIXI.Container());
+    this.previewGraphics = this.addChild(new PIXI.Graphics());
+    this.labelsContainer = this.addChild(new PIXI.Container());
+    this.highlightGraphics = this.addChild(new PIXI.Graphics());
+
+    this.refreshOverlay();
+    this._bindStageEvents();
+  }
+
+  async _tearDown(options) {
+    this._unbindStageEvents();
+    this.removeChildren().forEach((c) => c.destroy({ children: true }));
+    this.xrayContainer = null;
+    this.previewGraphics = null;
+    this.labelsContainer = null;
+    this.highlightGraphics = null;
+    await super._tearDown(options);
+  }
+
+  isOverworldActive() {
+    return Boolean(canvas?.scene?.getFlag(MODULE_ID, "isOverworld"));
+  }
+
+  setToolHandler(handler) {
+    this._activeTool = handler;
+    this._isDragging = false;
+  }
+
+  setSelectedHex(key) {
+    this._selectedKey = key;
+    this._drawHighlight();
+  }
+
+  clearPreview() {
+    this.previewGraphics?.clear();
+  }
+
+  /**
+   * Draw instant 60 FPS visual preview for a hex modified during a brush drag.
+   */
+  drawHexPreview(wq, wr, colorHex = 0xfacc15, alpha = 0.42) {
+    const world = canvas?.scene?.getFlag(MODULE_ID, "world");
+    if (!world || !this.previewGraphics) return;
+    const off = worldAxialToOffset(wq, wr, world.hubOffset);
+    const center = hexCenterPixel(off.i, off.j, world.hexSize);
+    const verts = hexVertices(center.x, center.y, world.hexSize);
+    this.previewGraphics.lineStyle(3, colorHex, 0.9);
+    this.previewGraphics.beginFill(colorHex, alpha);
+    this.previewGraphics.drawPolygon(verts.flatMap((v) => [v.x, v.y]));
+    this.previewGraphics.endFill();
+  }
+
+  refreshOverlay() {
+    if (!this.xrayContainer || !this.labelsContainer) return;
+    this.xrayContainer.removeChildren().forEach((c) => c.destroy({ children: true }));
+    this.labelsContainer.removeChildren().forEach((c) => c.destroy({ children: true }));
+
+    if (!this.isOverworldActive()) return;
+    const world = canvas.scene.getFlag(MODULE_ID, "world");
+    const cells = canvas.scene.getFlag(MODULE_ID, "cells");
+    if (!world || !cells) return;
+
+    const state = { world, cells };
+    const entries = iterateWorldGrid(state);
+    const hexSize = world.hexSize || 180;
+    const hexW = hexSize;
+    const hexH = hexSize * TWO_OVER_SQRT3;
+
+    const xrayEnabled = game.user?.isGM && Boolean(game.settings.get(MODULE_ID, "gmXrayFog"));
+    const showCoords = Boolean(game.settings.get(MODULE_ID, "showHexCoords"));
+
+    // 1. GM X-Ray Under-Fog Overlay
+    if (xrayEnabled) {
+      const roadNet = new PIXI.Graphics();
+      const riverNet = new PIXI.Graphics();
+
+      for (const { cell, center } of entries) {
+        if (cell.explored) continue;
+
+        const texPath = `${ASSET_ROOT}/hexes/${cell.biome}_0${cell.variant || 1}.webp`;
+        const sprite = PIXI.Sprite.from(texPath);
+        sprite.anchor.set(0.5, 0.5);
+        sprite.position.set(center.x, center.y);
+        sprite.width = hexW * 0.98;
+        sprite.height = hexH * 0.98;
+        sprite.alpha = 0.58;
+        this.xrayContainer.addChild(sprite);
+
+        // Draw hidden rivers & roads faintly
+        const drawNet = (g, dirs, color, width) => {
+          if (!dirs?.length) return;
+          g.lineStyle(width, color, 0.72);
+          for (const d of dirs) {
+            const rad = (HEX_DIRS[d].angleDeg * Math.PI) / 180;
+            g.moveTo(center.x, center.y);
+            g.lineTo(center.x + Math.cos(rad) * (hexSize * 0.5), center.y + Math.sin(rad) * (hexSize * 0.5));
+          }
+        };
+        drawNet(riverNet, cell.rivers, 0x38bdf8, 8);
+        drawNet(roadNet, cell.roads, 0xfbbf24, 5);
+
+        if (cell.poi) {
+          const icon = POIS[cell.poi.type]?.icon;
+          if (icon) {
+            const pSprite = PIXI.Sprite.from(icon);
+            pSprite.anchor.set(0.5, 0.5);
+            pSprite.position.set(center.x, center.y - hexSize * 0.08);
+            pSprite.width = hexSize * 0.4;
+            pSprite.height = hexSize * 0.4;
+            pSprite.alpha = 0.78;
+            this.xrayContainer.addChild(pSprite);
+          }
+        }
+      }
+      this.xrayContainer.addChild(riverNet);
+      this.xrayContainer.addChild(roadNet);
+    }
+
+    // 2. Hex Coordinates & GM Lock Badges
+    if (showCoords || game.user?.isGM) {
+      const coordStyle = new PIXI.TextStyle({
+        fontSize: 12,
+        fontWeight: "600",
+        fill: "#f8fafc",
+        stroke: "#09090b",
+        strokeThickness: 3
+      });
+
+      for (const { wq, wr, cell, center } of entries) {
+        if (showCoords && (cell.explored || xrayEnabled)) {
+          const txt = new PIXI.Text(`${wq},${wr}`, coordStyle);
+          txt.anchor.set(0.5, 0.5);
+          txt.position.set(center.x, center.y - hexH * 0.36);
+          txt.alpha = 0.85;
+          this.labelsContainer.addChild(txt);
+        }
+        if (game.user?.isGM && cell.locked) {
+          const lockTxt = new PIXI.Text("🔒", { fontSize: 13 });
+          lockTxt.anchor.set(0.5, 0.5);
+          lockTxt.position.set(center.x + hexW * 0.28, center.y - hexH * 0.24);
+          this.labelsContainer.addChild(lockTxt);
+        }
+      }
+    }
+
+    this._drawHighlight();
+  }
+
+  _drawHighlight() {
+    if (!this.highlightGraphics) return;
+    this.highlightGraphics.clear();
+    if (!this.isOverworldActive()) return;
+    const world = canvas?.scene?.getFlag(MODULE_ID, "world");
+    if (!world) return;
+
+    const drawHexRing = (key, color, width, alpha) => {
+      if (!key) return;
+      const [wq, wr] = key.split(",").map(Number);
+      const off = worldAxialToOffset(wq, wr, world.hubOffset);
+      if (off.i < 1 || off.i > world.rows || off.j < 1 || off.j > world.cols) return;
+      const center = hexCenterPixel(off.i, off.j, world.hexSize);
+      const verts = hexVertices(center.x, center.y, world.hexSize);
+      this.highlightGraphics.lineStyle(width, color, alpha);
+      this.highlightGraphics.drawPolygon(verts.flatMap((v) => [v.x, v.y]));
+    };
+
+    if (this._lastHoverKey) drawHexRing(this._lastHoverKey, 0xfef08a, 3, 0.7);
+    if (this._selectedKey) drawHexRing(this._selectedKey, 0xf59e0b, 5, 0.95);
+  }
+
+  _pointerEventToHex(event) {
+    if (!this.isOverworldActive()) return null;
+    const world = canvas?.scene?.getFlag(MODULE_ID, "world");
+    const cells = canvas?.scene?.getFlag(MODULE_ID, "cells");
+    if (!world || !cells) return null;
+
+    const pt = event.getLocalPosition(canvas.stage);
+    const off = pixelToOffsetOddR(pt.x, pt.y, world.hexSize);
+    if (off.i < 1 || off.i > world.rows || off.j < 1 || off.j > world.cols) return null;
+
+    const { wq, wr } = offsetToWorldAxial(off.i, off.j, world.hubOffset);
+    const key = cellKey(wq, wr);
+    const cell = cells[key];
+    if (!cell) return null;
+    return { wq, wr, i: off.i, j: off.j, key, cell };
+  }
+
+  _bindStageEvents() {
+    this._unbindStageEvents();
+    if (!canvas?.stage) return;
+
+    const onDown = (ev) => {
+      if (!this._activeTool || ev.button !== 0) return;
+      const info = this._pointerEventToHex(ev);
+      if (!info) return;
+      this._isDragging = true;
+      this._activeTool.onHexDown?.(info, ev);
+    };
+
+    const onMove = (ev) => {
+      if (!this._activeTool) return;
+      const info = this._pointerEventToHex(ev);
+      const nextKey = info?.key ?? null;
+      if (nextKey !== this._lastHoverKey) {
+        this._lastHoverKey = nextKey;
+        this._drawHighlight();
+        this._activeTool.onHover?.(info, ev);
+      }
+      if (this._isDragging && info) {
+        this._activeTool.onHexDrag?.(info, ev);
+      }
+    };
+
+    const onUp = (ev) => {
+      if (!this._isDragging) return;
+      this._isDragging = false;
+      this._activeTool?.onHexUp?.(ev);
+    };
+
+    canvas.stage.on("pointerdown", onDown);
+    canvas.stage.on("pointermove", onMove);
+    canvas.stage.on("pointerup", onUp);
+    canvas.stage.on("pointerupoutside", onUp);
+    this._boundPointerHandlers = { onDown, onMove, onUp };
+  }
+
+  _unbindStageEvents() {
+    if (!this._boundPointerHandlers || !canvas?.stage) return;
+    const { onDown, onMove, onUp } = this._boundPointerHandlers;
+    canvas.stage.off("pointerdown", onDown);
+    canvas.stage.off("pointermove", onMove);
+    canvas.stage.off("pointerup", onUp);
+    canvas.stage.off("pointerupoutside", onUp);
+    this._boundPointerHandlers = null;
+  }
+}

@@ -1,0 +1,87 @@
+{
+  "WMA": {
+    "Title": "West Marches Atlas",
+    "Controls": {
+      "Studio": "West Marches Studio (Generate / Expand)",
+      "BrushHud": "GM Brush Editor & Hex Inspector",
+      "PlayerNote": "Pin Expedition Note",
+      "ReturnOverworld": "Return to West Marches Atlas"
+    },
+    "Settings": {
+      "AutoRevealName": "Auto-Reveal Hex on Token Move",
+      "AutoRevealHint": "Automatically reveals unexplored hexes and unlocks POI journals/pins when a player token moves onto them.",
+      "RevealNeighborsName": "Also Reveal Adjacent 6 Hexes",
+      "RevealNeighborsHint": "When enabled, entering a hex also reveals its 6 neighboring hexes.",
+      "ShowCoordsName": "Display Hex Coordinates",
+      "ShowCoordsHint": "Draws (q, r) coordinates over West Marches hexes.",
+      "GmXrayName": "GM X-Ray Under Fog",
+      "GmXrayHint": "Lets the GM see hidden biomes, rivers, roads, and POIs beneath the exploration fog."
+    },
+    "Biomes": {
+      "deep_ocean": "Deep Ocean",
+      "coast": "Coastal Waters",
+      "plains": "Plains",
+      "forest": "Dense Forest",
+      "taiga": "Boreal Taiga",
+      "hills": "Rocky Hills",
+      "mountains": "Mountains",
+      "snow_peaks": "Snow Peaks",
+      "swamp": "Fetid Swamp",
+      "desert": "Arid Desert",
+      "badlands": "Volcanic Badlands",
+      "corrupted": "Corrupted Lands"
+    },
+    "POIs": {
+      "hub_bastion": "Bastion (Starting Hub)",
+      "village": "Frontier Village",
+      "camp": "Expedition Camp",
+      "watchtower": "Watchtower",
+      "ruins": "Ancient Ruins",
+      "dungeon_cave": "Dungeon / Cavern",
+      "shrine": "Arcane Shrine",
+      "lair": "Monster Lair"
+    },
+    "Presets": {
+      "frontier": "Wild Frontier (Recommended)",
+      "continent": "Continent & Coasts",
+      "archipelago": "Archipelago & Islands",
+      "inland": "Untamed Inland"
+    },
+    "Studio": {
+      "Title": "West Marches Studio — Atlas Generator",
+      "SectionNew": "New West Marches Atlas",
+      "RegionName": "Region Name",
+      "DefaultRegionName": "The Untamed Marches",
+      "Seed": "World Seed",
+      "RandomSeed": "Random",
+      "Preset": "Geography Preset",
+      "GridSize": "Initial Size",
+      "SizeSmall": "19 × 15 Hexes (285 cells)",
+      "SizeMedium": "25 × 19 Hexes (475 cells)",
+      "SizeLarge": "33 × 25 Hexes (825 cells)",
+      "PoiDensity": "POI Density",
+      "HubName": "Starting Bastion Name",
+      "DefaultHubName": "Vanguard Bastion",
+      "GenerateBtn": "Generate West Marches Atlas",
+      "SectionExpand": "Hybrid Seeded Chunk Expansion (Active Map)",
+      "ExpandHint": "Expands +6 rows or columns from the exact same Seed without shifting existing POIs or overwriting GM edits.",
+      "ExpandNorth": "North (+6)",
+      "ExpandSouth": "South (+6)",
+      "ExpandWest": "West (+6)",
+      "ExpandEast": "East (+6)",
+      "ExpandAll": "All Around (+6)",
+      "NoOverworldActive": "Open or generate a West Marches Overworld scene to enable chunk expansion."
+    },
+    "Brush": {
+      "Title": "West Marches GM Editor & Inspector",
+      "Modes": {
+        "inspect": "Inspect",
+        "biome": "Biomes",
+        "link": "Rivers/Roads",
+        "poi": "POIs",
+        "fog": "Fog",
+        "lock": "Lock/Zone"
+      }
+    }
+  }
+}

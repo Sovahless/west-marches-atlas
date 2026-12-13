@@ -1,0 +1,6 @@
+tools/raw_gen/
+*.zip
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

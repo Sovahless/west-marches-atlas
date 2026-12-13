@@ -1,0 +1,320 @@
+/**
+ * West Marches Atlas — Constants, Biomes, POIs & Exact Foundry v14 HEXODDR Math
+ *
+ * Grid math matches Foundry VTT v14 `common/grid/hexagonal.mjs` (`columns = false, even = false` -> GRID_TYPES.HEXODDR = 2):
+ *   - sizeX = size
+ *   - sizeY = size * (2 / Math.sqrt(3))
+ *   - offsetToCube(i, j): r = i, q = j - ((i - (i & 1)) >> 1), s = -q - r
+ *   - cubeToOffset(q, r): i = r, j = q + ((r - (r & 1)) >> 1)
+ *   - getCenterPoint(i, j):
+ *       even = ((i + 1) % 2 === 0)  // odd row index i (1,3,5...) shifts right by +0.5*sizeX
+ *       x = (j + (even ? 0 : 0.5)) * size
+ *       y = (2 / Math.sqrt(3)) * (0.75 * i + 0.5) * size
+ */
+
+export const MODULE_ID = "west-marches-atlas";
+export const SOCKET_NAME = `module.${MODULE_ID}`;
+export const ASSET_ROOT = `modules/${MODULE_ID}/assets`;
+
+export const DEFAULT_HEX_SIZE = 180;
+export const EXPAND_STEP = 6; // Even integer keeps HEXODDR row stagger parity invariant!
+
+export const SQRT3 = Math.sqrt(3);
+export const TWO_OVER_SQRT3 = 2 / SQRT3;
+
+/**
+ * Pointy-top 6 directions ordered clockwise starting from North-East (angle -60 deg).
+ * Verified against HEXODDR getCenterPoint neighbors.
+ */
+export const HEX_DIRS = [
+  { id: "NE", label: "Nord-Est", dq: 1, dr: -1, angleDeg: -60 },
+  { id: "E", label: "Est", dq: 1, dr: 0, angleDeg: 0 },
+  { id: "SE", label: "Sud-Est", dq: 0, dr: 1, angleDeg: 60 },
+  { id: "SW", label: "Sud-Ouest", dq: -1, dr: 1, angleDeg: 120 },
+  { id: "W", label: "Ouest", dq: -1, dr: 0, angleDeg: 180 },
+  { id: "NW", label: "Nord-Ouest", dq: 0, dr: -1, angleDeg: -120 }
+];
+
+export const BIOMES = {
+  deep_ocean: {
+    id: "deep_ocean",
+    label: "Océan Profond",
+    color: "#14385c",
+    moveCost: Infinity,
+    isWater: true,
+    battlemapGround: "ground_deep_ocean.webp",
+    scatterProps: []
+  },
+  coast: {
+    id: "coast",
+    label: "Eaux Côtières",
+    color: "#2b8a9c",
+    moveCost: 4.5,
+    isWater: true,
+    battlemapGround: "ground_coast.webp",
+    scatterProps: ["boulder_cluster"]
+  },
+  plains: {
+    id: "plains",
+    label: "Plaines",
+    color: "#7ca84c",
+    moveCost: 1.0,
+    isWater: false,
+    battlemapGround: "ground_plains.webp",
+    scatterProps: ["tree_oak", "boulder_cluster"]
+  },
+  forest: {
+    id: "forest",
+    label: "Forêt Dense",
+    color: "#36733b",
+    moveCost: 2.0,
+    isWater: false,
+    battlemapGround: "ground_forest_floor.webp",
+    scatterProps: ["tree_oak", "boulder_cluster"]
+  },
+  taiga: {
+    id: "taiga",
+    label: "Taïga Boréale",
+    color: "#2c584e",
+    moveCost: 2.4,
+    isWater: false,
+    battlemapGround: "ground_taiga.webp",
+    scatterProps: ["tree_pine", "boulder_cluster"]
+  },
+  hills: {
+    id: "hills",
+    label: "Collines Rocheuses",
+    color: "#88844c",
+    moveCost: 1.9,
+    isWater: false,
+    battlemapGround: "ground_hills.webp",
+    scatterProps: ["boulder_cluster", "tree_oak"]
+  },
+  mountains: {
+    id: "mountains",
+    label: "Montagnes",
+    color: "#6b6e75",
+    moveCost: 5.5,
+    isWater: false,
+    battlemapGround: "ground_mountains.webp",
+    scatterProps: ["boulder_cluster"]
+  },
+  snow_peaks: {
+    id: "snow_peaks",
+    label: "Pics Enneigés",
+    color: "#cbd5e1",
+    moveCost: 6.2,
+    isWater: false,
+    battlemapGround: "ground_snow_peaks.webp",
+    scatterProps: ["boulder_cluster", "tree_pine"]
+  },
+  swamp: {
+    id: "swamp",
+    label: "Marais Putride",
+    color: "#4a5c39",
+    moveCost: 3.6,
+    isWater: false,
+    battlemapGround: "ground_swamp.webp",
+    scatterProps: ["dead_tree_swamp", "boulder_cluster"]
+  },
+  desert: {
+    id: "desert",
+    label: "Désert Aride",
+    color: "#d49b4b",
+    moveCost: 2.2,
+    isWater: false,
+    battlemapGround: "ground_desert.webp",
+    scatterProps: ["boulder_cluster"]
+  },
+  badlands: {
+    id: "badlands",
+    label: "Terres Volcaniques",
+    color: "#6b3123",
+    moveCost: 3.0,
+    isWater: false,
+    battlemapGround: "ground_badlands.webp",
+    scatterProps: ["boulder_cluster", "dead_tree_swamp"]
+  },
+  corrupted: {
+    id: "corrupted",
+    label: "Terres Corrompues",
+    color: "#5b2d7a",
+    moveCost: 3.4,
+    isWater: false,
+    battlemapGround: "ground_corrupted.webp",
+    scatterProps: ["dead_tree_swamp", "stone_pillar", "boulder_cluster"]
+  }
+};
+
+export const BIOME_LIST = Object.values(BIOMES);
+
+export const POIS = {
+  hub_bastion: {
+    id: "hub_bastion",
+    label: "Bastion (Hub)",
+    icon: `${ASSET_ROOT}/pois/hub_bastion.webp`,
+    biomes: ["plains", "hills"],
+    minDist: 0,
+    maxDist: 0
+  },
+  village: {
+    id: "village",
+    label: "Village Frontalier",
+    icon: `${ASSET_ROOT}/pois/village.webp`,
+    biomes: ["plains", "hills", "coast", "forest"],
+    minDist: 2,
+    maxDist: 6
+  },
+  camp: {
+    id: "camp",
+    label: "Campement",
+    icon: `${ASSET_ROOT}/pois/camp.webp`,
+    biomes: ["plains", "forest", "taiga", "hills", "desert", "coast"],
+    minDist: 2,
+    maxDist: 99
+  },
+  watchtower: {
+    id: "watchtower",
+    label: "Tour de Guet",
+    icon: `${ASSET_ROOT}/pois/watchtower.webp`,
+    biomes: ["hills", "mountains", "plains", "taiga"],
+    minDist: 2,
+    maxDist: 8
+  },
+  ruins: {
+    id: "ruins",
+    label: "Ruines Anciennes",
+    icon: `${ASSET_ROOT}/pois/ruins.webp`,
+    biomes: ["forest", "hills", "plains", "swamp", "desert", "corrupted", "taiga"],
+    minDist: 3,
+    maxDist: 99
+  },
+  dungeon_cave: {
+    id: "dungeon_cave",
+    label: "Grotte / Donjon",
+    icon: `${ASSET_ROOT}/pois/dungeon_cave.webp`,
+    biomes: ["mountains", "hills", "badlands", "snow_peaks", "taiga", "swamp"],
+    minDist: 3,
+    maxDist: 99
+  },
+  shrine: {
+    id: "shrine",
+    label: "Sanctuaire Mystique",
+    icon: `${ASSET_ROOT}/pois/shrine.webp`,
+    biomes: ["forest", "taiga", "snow_peaks", "corrupted", "swamp", "desert", "plains"],
+    minDist: 3,
+    maxDist: 99
+  },
+  lair: {
+    id: "lair",
+    label: "Antre de Monstre",
+    icon: `${ASSET_ROOT}/pois/lair.webp`,
+    biomes: ["mountains", "badlands", "corrupted", "swamp", "snow_peaks", "desert"],
+    minDist: 4,
+    maxDist: 99
+  }
+};
+
+export const POI_LIST = Object.values(POIS);
+
+export function cellKey(wq, wr) {
+  return `${wq},${wr}`;
+}
+
+export function parseCellKey(key) {
+  const [q, r] = String(key).split(",").map(Number);
+  return { wq: q, wr: r };
+}
+
+export function hexDistance(q1, r1, q2 = 0, r2 = 0) {
+  const dq = q1 - q2;
+  const dr = r1 - r2;
+  const ds = -(q1 + r1) - -(q2 + r2);
+  return Math.max(Math.abs(dq), Math.abs(dr), Math.abs(ds));
+}
+
+export function offsetToCubeOddR(i, j) {
+  const r = i;
+  const q = j - ((i - (i & 1)) >> 1);
+  return { q, r, s: -q - r };
+}
+
+export function cubeToOffsetOddR(q, r) {
+  const i = r;
+  const j = q + ((r - (r & 1)) >> 1);
+  return { i, j };
+}
+
+export function hexCenterPixel(i, j, size = DEFAULT_HEX_SIZE) {
+  const odd = (i + 1) % 2 === 0;
+  return {
+    x: (j + (odd ? 0 : 0.5)) * size,
+    y: TWO_OVER_SQRT3 * (0.75 * i + 0.5) * size
+  };
+}
+
+export function computeOverworldDimensions(cols, rows, size = DEFAULT_HEX_SIZE) {
+  const sizeX = size;
+  const sizeY = size * TWO_OVER_SQRT3;
+  return {
+    sizeX,
+    sizeY,
+    width: Math.ceil((cols + 2) * sizeX),
+    height: Math.ceil(((rows + 2) * 0.75 + 0.5) * sizeY)
+  };
+}
+
+export function hexVertices(cx, cy, size = DEFAULT_HEX_SIZE) {
+  const hw = size * 0.5;
+  const hh = size * TWO_OVER_SQRT3 * 0.5;
+  return [
+    { x: cx, y: cy - hh },
+    { x: cx + hw, y: cy - hh * 0.5 },
+    { x: cx + hw, y: cy + hh * 0.5 },
+    { x: cx, y: cy + hh },
+    { x: cx - hw, y: cy + hh * 0.5 },
+    { x: cx - hw, y: cy - hh * 0.5 }
+  ];
+}
+
+export function worldAxialToOffset(wq, wr, hubOffset) {
+  const hubCube = offsetToCubeOddR(hubOffset.i, hubOffset.j);
+  return cubeToOffsetOddR(hubCube.q + wq, hubCube.r + wr);
+}
+
+export function offsetToWorldAxial(i, j, hubOffset) {
+  const hubCube = offsetToCubeOddR(hubOffset.i, hubOffset.j);
+  const c = offsetToCubeOddR(i, j);
+  return { wq: c.q - hubCube.q, wr: c.r - hubCube.r };
+}
+
+/**
+ * Exact pointy-top pixel -> HEXODDR offset rounding (independent of Foundry canvas being drawn).
+ */
+export function pixelToOffsetOddR(x, y, size = DEFAULT_HEX_SIZE) {
+  const qf = ((SQRT3 / 3) * x - (1 / 3) * (y - TWO_OVER_SQRT3 * 0.5 * size)) / (size / SQRT3) - 0.5;
+  // Use cube fractional rounding directly aligned with hexCenterPixel
+  const sizeY = size * TWO_OVER_SQRT3;
+  const approxI = Math.round((y / (0.75 * sizeY)) - 0.5);
+  let best = null;
+  let bestD2 = Infinity;
+  for (let i = approxI - 2; i <= approxI + 2; i++) {
+    const odd = (i + 1) % 2 === 0;
+    const approxJ = Math.round(x / size - (odd ? 0 : 0.5));
+    for (let j = approxJ - 2; j <= approxJ + 2; j++) {
+      const c = hexCenterPixel(i, j, size);
+      const dx = x - c.x;
+      const dy = y - c.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        best = { i, j };
+      }
+    }
+  }
+  return best ?? { i: Math.round(qf), j: 0 };
+}
+
+export function oppositeDir(dirIdx) {
+  return (dirIdx + 3) % 6;
+}
