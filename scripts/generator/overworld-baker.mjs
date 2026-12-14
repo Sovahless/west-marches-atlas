@@ -111,11 +111,13 @@ async function ensureUploadDirectory(dirPath) {
 /**
  * Composite the explored Overworld map to WebP, upload it to world data storage,
  * and assign it to the Scene's first `Level` (`background.src`).
+ * Uses a strictly monotonic unique filename per bake so Foundry v14's 15-minute `PIXI.Assets.cache`
+ * can never serve a stale smaller/older resolution texture after map expansion.
  */
-export async function bakeOverworldBackground(scene) {
+export async function bakeOverworldBackground(scene, { stateOverride = null, dimsOverride = null, applyToLevel = true } = {}) {
   if (!scene || !game.user?.isGM) return null;
-  const world = scene.getFlag(MODULE_ID, "world");
-  const cells = scene.getFlag(MODULE_ID, "cells");
+  const world = stateOverride?.world ?? scene.getFlag(MODULE_ID, "world");
+  const cells = stateOverride?.cells ?? scene.getFlag(MODULE_ID, "cells");
   if (!world || !cells) return null;
 
   const state = { world, cells };
@@ -124,8 +126,8 @@ export async function bakeOverworldBackground(scene) {
   const hexH = hexSize * TWO_OVER_SQRT3;
 
   const canvasEl = document.createElement("canvas");
-  canvasEl.width = scene.width;
-  canvasEl.height = scene.height;
+  canvasEl.width = dimsOverride?.width ?? scene.width;
+  canvasEl.height = dimsOverride?.height ?? scene.height;
   const ctx = canvasEl.getContext("2d");
 
   // Parchment/slate ocean outer frame
@@ -180,14 +182,14 @@ export async function bakeOverworldBackground(scene) {
     }
   }
 
-  // Encode WebP Blob & upload with alternating _a/_b filename for instant PIXI texture refresh
+  // Encode WebP Blob & upload with a unique monotonic filename to bypass PIXI.Assets.cache completely
   const blob = await new Promise((resolve) => canvasEl.toBlob(resolve, "image/webp", 0.90));
   const worldId = game.world?.id || "default";
   const uploadDir = `worlds/${worldId}/west-marches-atlas`;
   await ensureUploadDirectory(uploadDir);
 
-  const prevSlot = scene.getFlag(MODULE_ID, "bakeSlot") === "a" ? "b" : "a";
-  const fileName = `overworld_${scene.id}_${prevSlot}.webp`;
+  const nextRev = (Number(scene.getFlag(MODULE_ID, "bakeRev")) || 0) + 1;
+  const fileName = `overworld_${scene.id}_r${nextRev}_${Date.now().toString(36)}.webp`;
   const file = new File([blob], fileName, { type: "image/webp" });
 
   const uploadRes = await foundry.applications.apps.FilePicker.implementation.upload(
@@ -199,16 +201,26 @@ export async function bakeOverworldBackground(scene) {
   );
   const uploadedPath = uploadRes?.path || `${uploadDir}/${fileName}`;
 
-  await scene.setFlag(MODULE_ID, "bakeSlot", prevSlot);
+  const level = scene.firstLevel ?? scene.initialLevel;
+  const previousSrc = level?.background?.src || null;
+
+  if (!applyToLevel) {
+    return { uploadedPath, nextRev, previousSrc };
+  }
+
+  await scene.setFlag(MODULE_ID, "bakeRev", nextRev);
 
   // Update Foundry v14 Level#background.src
-  const level = scene.firstLevel ?? scene.initialLevel;
   if (level) {
     await scene.updateEmbeddedDocuments("Level", [{
       _id: level.id,
       "background.src": uploadedPath,
       "background.color": "#121016"
     }]);
+  }
+
+  if (previousSrc && previousSrc !== uploadedPath) {
+    PIXI.Assets?.unload?.(previousSrc).catch(() => {});
   }
 
   return uploadedPath;

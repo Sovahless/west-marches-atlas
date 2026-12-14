@@ -2,7 +2,7 @@
  * West Marches Atlas — World Generator & Hybrid +6 Chunk Expansion Studio (Foundry v14 ApplicationV2)
  */
 
-import { DEFAULT_HEX_SIZE, MODULE_ID, computeOverworldDimensions, hexCenterPixel } from "../constants.mjs";
+import { DEFAULT_HEX_SIZE, MODULE_ID, computeOverworldDimensions, hexCenterPixel, worldAxialToOffset } from "../constants.mjs";
 import { bakeOverworldBackground } from "../generator/overworld-baker.mjs";
 import { syncWorldJournalsAndNotes } from "../generator/poi-gen.mjs";
 import { expandWorldData, generateWorldData } from "../generator/world-gen.mjs";
@@ -22,53 +22,6 @@ async function ensureOverworldFolder() {
     folder = await Folder.create({ name: "Atlas West Marches", type: "Scene", color: "#b45309", sorting: "a" });
   }
   return folder ?? null;
-}
-
-/**
- * Create (or optionally recenter) a crisp 1x1 friendly Expedition Party token at the Bastion (0,0) hex.
- */
-export async function ensureExpeditionPartyToken(scene, state, { recenter = false } = {}) {
-  if (!scene || !state?.world || !game.user?.isGM) return null;
-  const { hubOffset, hexSize } = state.world;
-  const fallbackCenter = hexCenterPixel(hubOffset.i, hubOffset.j, hexSize);
-  const topLeft = scene.grid?.getTopLeftPoint?.(hubOffset) ?? {
-    x: Math.round(fallbackCenter.x - hexSize * 0.5),
-    y: Math.round(fallbackCenter.y - (scene.grid?.sizeY ?? hexSize) * 0.5)
-  };
-  const x = Math.round(topLeft.x);
-  const y = Math.round(topLeft.y);
-
-  const existing = scene.tokens?.find((t) => t.getFlag(MODULE_ID, "isPartyToken"));
-  if (existing) {
-    if (recenter) {
-      await scene.updateEmbeddedDocuments("Token", [{ _id: existing.id, x, y }]);
-    }
-    return existing;
-  }
-
-  const levelId = scene.initialLevel?.id ?? scene.firstLevel?.id ?? Scene.metadata?.defaultLevelId ?? "defaultLevel0000";
-  const [created] = await scene.createEmbeddedDocuments("Token", [{
-    name: "Groupe d'Expédition",
-    x,
-    y,
-    width: 1,
-    height: 1,
-    level: levelId,
-    disposition: CONST.TOKEN_DISPOSITIONS.FRIENDLY,
-    actorLink: false,
-    texture: {
-      src: "icons/svg/direction.svg",
-      scaleX: 0.58,
-      scaleY: 0.58,
-      tint: "#fde68a"
-    },
-    flags: {
-      [MODULE_ID]: {
-        isPartyToken: true
-      }
-    }
-  }]);
-  return created ?? null;
 }
 
 export class WestMarchesStudioApp extends ApplicationV2 {
@@ -167,9 +120,6 @@ export class WestMarchesStudioApp extends ApplicationV2 {
             <button type="button" class="wma-btn" data-expand="south"><i class="fa-solid fa-arrow-down"></i> Sud (+6)</button>
             <div></div>
           </div>
-          <button type="button" class="wma-btn" data-action="spawnOrCenterParty" style="width:100%;margin-top:8px;">
-            <i class="fa-solid fa-location-crosshairs"></i> Placer / Recentrer Pion Groupe au Bastion (0, 0)
-          </button>
         ` : `
           <p class="wma-muted">Ouvrez ou générez d'abord une scène West Marches pour débloquer l'extension de chunks.</p>
         `}
@@ -236,6 +186,7 @@ export class WestMarchesStudioApp extends ApplicationV2 {
             [MODULE_ID]: {
               isOverworld: true,
               gridSchemaVersion: 2,
+              bakeSchemaVersion: 3,
               world: state.world,
               cells: state.cells
             }
@@ -244,7 +195,6 @@ export class WestMarchesStudioApp extends ApplicationV2 {
 
         await syncWorldJournalsAndNotes(scene, state);
         await bakeOverworldBackground(scene);
-        await ensureExpeditionPartyToken(scene, state, { recenter: true });
         await scene.view();
         ui.notifications?.info(`Atlas "${name}" créé (${Object.keys(state.cells).length} hexagones) !`);
         this.render({ force: true });
@@ -271,15 +221,72 @@ export class WestMarchesStudioApp extends ApplicationV2 {
           const { state, shiftDelta, addedCount } = expandWorldData(oldState, direction);
           const dims = computeOverworldDimensions(state.world.cols, state.world.rows, state.world.hexSize);
 
+          // Bake and upload the resized background BEFORE updating Scene dimensions/levels so Foundry redraws atomically
+          const bakeRes = await bakeOverworldBackground(scene, {
+            stateOverride: state,
+            dimsOverride: dims,
+            applyToLevel: false
+          });
+
+          const targetLevel = scene.firstLevel ?? scene.initialLevel;
+          const levelsData = scene.levels.map((l) => {
+            const obj = l.toObject();
+            if (targetLevel && l.id === targetLevel.id && bakeRes?.uploadedPath) {
+              obj.background = { ...(obj.background || {}), src: bakeRes.uploadedPath, color: "#121016" };
+            }
+            return obj;
+          });
+
           await scene.update({
             width: dims.width,
             height: dims.height,
+            levels: levelsData,
+            [`flags.${MODULE_ID}.gridSchemaVersion`]: 2,
+            [`flags.${MODULE_ID}.bakeSchemaVersion`]: 3,
+            [`flags.${MODULE_ID}.bakeRev`]: bakeRes?.nextRev ?? 1,
             [`flags.${MODULE_ID}.world`]: state.world,
             [`flags.${MODULE_ID}.cells`]: state.cells
           });
 
-          // If expanded North or West, shift all existing tokens, notes, drawings & tiles identically
+          if (bakeRes?.previousSrc && bakeRes.previousSrc !== bakeRes.uploadedPath) {
+            PIXI.Assets?.unload?.(bakeRes.previousSrc).catch(() => {});
+          }
+
+          // If expanded North or West, shift tokens (exact float HEXODDR snap), notes, drawings & tiles identically
           if (shiftDelta.dx !== 0 || shiftDelta.dy !== 0) {
+            const tokenUpdates = scene.tokens.map((doc) => {
+              const raw = { x: (doc.x ?? 0) + shiftDelta.dx, y: (doc.y ?? 0) + shiftDelta.dy };
+              const snapped = doc.getSnappedPosition?.(raw) ?? raw;
+              return { _id: doc.id, x: snapped.x, y: snapped.y };
+            });
+            if (tokenUpdates.length) {
+              await scene.updateEmbeddedDocuments("Token", tokenUpdates, { wmaSkipReveal: true }).catch(() => {});
+            }
+
+            const noteUpdates = [];
+            for (const note of scene.notes ?? []) {
+              const nFlags = note.flags?.[MODULE_ID];
+              if (nFlags?.kind === "poi") continue; // Synced below from cell coordinates
+              if (nFlags?.kind === "playerNote" && Number.isFinite(nFlags.wq) && Number.isFinite(nFlags.wr)) {
+                const off = worldAxialToOffset(nFlags.wq, nFlags.wr, state.world.hubOffset);
+                const center = hexCenterPixel(off.i, off.j, state.world.hexSize);
+                noteUpdates.push({
+                  _id: note.id,
+                  x: Math.round(center.x),
+                  y: Math.round(center.y - state.world.hexSize * 0.22)
+                });
+              } else {
+                noteUpdates.push({
+                  _id: note.id,
+                  x: Math.round((note.x ?? 0) + shiftDelta.dx),
+                  y: Math.round((note.y ?? 0) + shiftDelta.dy)
+                });
+              }
+            }
+            if (noteUpdates.length) {
+              await scene.updateEmbeddedDocuments("Note", noteUpdates).catch(() => {});
+            }
+
             const shiftCollection = async (embeddedName) => {
               const col = scene.getEmbeddedCollection(embeddedName);
               const updates = col.map((doc) => ({
@@ -289,14 +296,11 @@ export class WestMarchesStudioApp extends ApplicationV2 {
               }));
               if (updates.length) await scene.updateEmbeddedDocuments(embeddedName, updates).catch(() => {});
             };
-            await shiftCollection("Token");
-            await shiftCollection("Note");
             await shiftCollection("Drawing");
             await shiftCollection("Tile");
           }
 
           await syncWorldJournalsAndNotes(scene, state);
-          await bakeOverworldBackground(scene);
           canvas.westMarchesAtlas?.refreshOverlay();
           ui.notifications?.info(`Extension (${direction}) réussie : +${addedCount} nouveaux hexagones générés !`);
           this.render({ force: true });
@@ -308,14 +312,5 @@ export class WestMarchesStudioApp extends ApplicationV2 {
         }
       });
     }
-
-    el.querySelector('[data-action="spawnOrCenterParty"]')?.addEventListener("click", async () => {
-      const scene = canvas?.scene;
-      if (!scene?.getFlag(MODULE_ID, "isOverworld")) return;
-      const world = scene.getFlag(MODULE_ID, "world");
-      if (!world) return;
-      await ensureExpeditionPartyToken(scene, { world, cells: scene.getFlag(MODULE_ID, "cells") }, { recenter: true });
-      ui.notifications?.info("Pion Groupe d'Expédition placé et centré sur le Bastion (0, 0) !");
-    });
   }
 }

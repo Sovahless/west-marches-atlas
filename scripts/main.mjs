@@ -146,8 +146,17 @@ async function migrateExistingOverworldScenes() {
     const rawCells = scene.getFlag(MODULE_ID, "cells");
     if (!rawWorld || !rawCells) continue;
 
-    const flagVer = scene.getFlag(MODULE_ID, "gridSchemaVersion");
-    if (flagVer === 2 && rawWorld.gridSchemaVersion === 2) continue;
+    const flagGridVer = scene.getFlag(MODULE_ID, "gridSchemaVersion");
+    const flagBakeVer = scene.getFlag(MODULE_ID, "bakeSchemaVersion");
+    if (flagGridVer === 2 && rawWorld.gridSchemaVersion === 2 && flagBakeVer === 3) continue;
+
+    // Remove legacy module-created arrow tokens so GMs cleanly use their own Party/Group Actor token
+    const arrowIds = (scene.tokens?.contents ?? [])
+      .filter((t) => !t.actorId && t.getFlag(MODULE_ID, "isPartyToken") === true)
+      .map((t) => t.id);
+    if (arrowIds.length) {
+      await scene.deleteEmbeddedDocuments("Token", arrowIds).catch(() => {});
+    }
 
     const world = foundry.utils.deepClone(rawWorld);
     const cells = foundry.utils.deepClone(rawCells);
@@ -156,6 +165,7 @@ async function migrateExistingOverworldScenes() {
 
     await scene.update({
       [`flags.${MODULE_ID}.gridSchemaVersion`]: 2,
+      [`flags.${MODULE_ID}.bakeSchemaVersion`]: 3,
       [`flags.${MODULE_ID}.world`]: world,
       [`flags.${MODULE_ID}.cells`]: cells
     });
@@ -180,16 +190,16 @@ async function migrateExistingOverworldScenes() {
       await scene.updateEmbeddedDocuments("Note", noteUpdates).catch(() => {});
     }
 
-    // Snap any existing tokens cleanly onto true HEXODDR centers
+    // Snap any remaining tokens cleanly onto exact float HEXODDR centers
     const tokenUpdates = [];
     for (const tokenDoc of scene.tokens ?? []) {
       const snapped = tokenDoc.getSnappedPosition?.({ x: tokenDoc.x, y: tokenDoc.y });
-      if (snapped && (Math.round(snapped.x) !== Math.round(tokenDoc.x) || Math.round(snapped.y) !== Math.round(tokenDoc.y))) {
-        tokenUpdates.push({ _id: tokenDoc.id, x: Math.round(snapped.x), y: Math.round(snapped.y) });
+      if (snapped && Math.hypot(snapped.x - tokenDoc.x, snapped.y - tokenDoc.y) > 0.5) {
+        tokenUpdates.push({ _id: tokenDoc.id, x: snapped.x, y: snapped.y });
       }
     }
     if (tokenUpdates.length) {
-      await scene.updateEmbeddedDocuments("Token", tokenUpdates).catch(() => {});
+      await scene.updateEmbeddedDocuments("Token", tokenUpdates, { wmaSkipReveal: true }).catch(() => {});
     }
 
     await bakeOverworldBackground(scene);
@@ -200,18 +210,25 @@ async function migrateExistingOverworldScenes() {
   }
 
   if (migrated > 0) {
-    ui.notifications?.info(`West Marches Atlas v1.0.2 : ${migrated} carte(s) réalignée(s) et re-cuite(s) sur la grille HEXODDR !`);
+    ui.notifications?.info(`West Marches Atlas v1.0.3 : ${migrated} carte(s) réalignée(s) et re-cuite(s) sur la grille HEXODDR !`);
   }
 }
 
-async function handlePartyTokenReveal(tokenDoc, changes = {}) {
-  if (!isResponsibleGM()) return;
+async function handlePartyTokenReveal(tokenDoc, changes = {}, options = {}) {
+  if (!isResponsibleGM() || options?.wmaSkipReveal) return;
   const scene = tokenDoc?.parent;
   if (!scene?.getFlag(MODULE_ID, "isOverworld")) return;
   if (!game.settings.get(MODULE_ID, "autoRevealOnMove")) return;
 
   const actor = tokenDoc.actor;
-  const isPartyToken = Boolean(actor?.hasPlayerOwner || tokenDoc.getFlag(MODULE_ID, "isPartyToken"));
+  const isPartyToken = Boolean(
+    actor?.hasPlayerOwner ||
+    actor?.type === "group" ||
+    actor?.type === "party" ||
+    actor?.type === "character" ||
+    tokenDoc.disposition === CONST.TOKEN_DISPOSITIONS.FRIENDLY ||
+    tokenDoc.getFlag(MODULE_ID, "isPartyToken")
+  );
   if (!isPartyToken) return;
 
   const world = scene.getFlag(MODULE_ID, "world");
@@ -328,14 +345,14 @@ Hooks.on("renderSceneDirectory", (_app, html) => {
   headerActions.appendChild(btn);
 });
 
-// Auto-reveal hex when a player-owned or expedition token is placed or moved onto an Overworld hex
-Hooks.on("createToken", async (tokenDoc) => {
-  await handlePartyTokenReveal(tokenDoc);
+// Auto-reveal hex when a player-owned, Party/Group, or Friendly token is placed or moved onto an Overworld hex
+Hooks.on("createToken", async (tokenDoc, options) => {
+  await handlePartyTokenReveal(tokenDoc, {}, options);
 });
 
-Hooks.on("updateToken", async (tokenDoc, changes) => {
+Hooks.on("updateToken", async (tokenDoc, changes, options) => {
   if (!("x" in changes) && !("y" in changes)) return;
-  await handlePartyTokenReveal(tokenDoc, changes);
+  await handlePartyTokenReveal(tokenDoc, changes, options);
 });
 
 // Refresh overlay when Scene flags update across connected clients
