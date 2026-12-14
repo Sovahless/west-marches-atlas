@@ -249,11 +249,22 @@ async function bakeSingleChunkWebp({ sceneId, chunk, hexSize, imgMap, fogImg, up
   return uploadRes?.path || `${uploadDir}/${fileName}`;
 }
 
+let _bakeQueue = Promise.resolve();
+
 /**
  * Incrementally bake ONLY changed/new 12x12 hex chunks as locked TileDocuments.
- * Unchanged chunks stay cached in VRAM (0 ms); exploring 1 hex re-bakes 1 chunk in-place without canvas.draw().
+ * Serializes concurrent calls and double-buffers chunk swaps so old tiles stay visible
+ * until new chunk textures are drawn on canvas (eliminating black-frame flashes).
  */
-export async function bakeOverworldBackground(scene, { stateOverride = null, dimsOverride = null } = {}) {
+export function bakeOverworldBackground(scene, options = {}) {
+  const next = _bakeQueue.then(() => _runBakeOverworldBackground(scene, options));
+  _bakeQueue = next.catch((err) => {
+    console.error("West Marches Atlas | Chunk bake error:", err);
+  });
+  return next;
+}
+
+async function _runBakeOverworldBackground(scene, { stateOverride = null, dimsOverride = null } = {}) {
   if (!scene || !game.user?.isGM) return null;
   const world = stateOverride?.world ?? scene.getFlag(MODULE_ID, "world");
   const cells = stateOverride?.cells ?? scene.getFlag(MODULE_ID, "cells");
@@ -266,18 +277,23 @@ export async function bakeOverworldBackground(scene, { stateOverride = null, dim
 
   const plan = buildChunkPlan(state, sceneW, sceneH);
 
-  // Index existing chunk TileDocuments
+  // Index existing chunk TileDocuments (keep newest per chunkKey; defer deletion of older/stale tiles until new ones draw)
   const existingByKey = new Map();
-  const tileDeletes = [];
+  const deferredTileDeletes = [];
   const staleSrcs = [];
 
   for (const t of scene.tiles ?? []) {
     if (!t.getFlag(MODULE_ID, "isChunkTile")) continue;
     const ck = t.getFlag(MODULE_ID, "chunkKey");
-    if (ck && plan.chunks.has(ck) && !existingByKey.has(ck)) {
+    if (ck && plan.chunks.has(ck)) {
+      const prev = existingByKey.get(ck);
+      if (prev) {
+        deferredTileDeletes.push(prev.id);
+        if (prev.texture?.src) staleSrcs.push(prev.texture.src);
+      }
       existingByKey.set(ck, t);
     } else {
-      tileDeletes.push(t.id);
+      deferredTileDeletes.push(t.id);
       if (t.texture?.src) staleSrcs.push(t.texture.src);
     }
   }
@@ -295,6 +311,7 @@ export async function bakeOverworldBackground(scene, { stateOverride = null, dim
         existing.y !== chunk.y0 ||
         existing.width !== chunk.w ||
         existing.height !== chunk.h ||
+        existing.sort !== -100000 ||
         existing.texture?.anchorX !== 0 ||
         existing.texture?.anchorY !== 0
       ) {
@@ -304,6 +321,7 @@ export async function bakeOverworldBackground(scene, { stateOverride = null, dim
           y: chunk.y0,
           width: chunk.w,
           height: chunk.h,
+          sort: -100000,
           "texture.anchorX": 0,
           "texture.anchorY": 0
         });
@@ -341,7 +359,7 @@ export async function bakeOverworldBackground(scene, { stateOverride = null, dim
     const uploadDir = `worlds/${worldId}/west-marches-atlas`;
     await ensureUploadDirectory(uploadDir);
 
-    // Bake & upload dirty chunks in parallel batches of 4
+    // Bake & upload dirty chunks in parallel batches of 4, then double-buffer swap via new TileDocument
     const BATCH = 4;
     for (let i = 0; i < dirtyChunks.length; i += BATCH) {
       const slice = dirtyChunks.slice(i, i + BATCH);
@@ -351,66 +369,100 @@ export async function bakeOverworldBackground(scene, { stateOverride = null, dim
         )
       );
 
+      // Pre-warm uploaded textures in Foundry's PIXI cache before creating documents
+      if (typeof foundry?.canvas?.loadTexture === "function") {
+        await Promise.all(
+          uploadedPaths.map((p) => foundry.canvas.loadTexture(p).catch(() => null))
+        );
+      }
+
       for (let j = 0; j < slice.length; j++) {
         const { chunk, existing } = slice[j];
         const uploadedPath = uploadedPaths[j];
-        if (existing) {
-          if (existing.texture?.src && existing.texture.src !== uploadedPath) {
-            staleSrcs.push(existing.texture.src);
+        tileCreates.push({
+          x: chunk.x0,
+          y: chunk.y0,
+          width: chunk.w,
+          height: chunk.h,
+          elevation: 0,
+          sort: -100000,
+          locked: true,
+          hidden: false,
+          alpha: 1,
+          texture: {
+            src: uploadedPath,
+            anchorX: 0,
+            anchorY: 0,
+            fit: "fill",
+            scaleX: 1,
+            scaleY: 1
+          },
+          flags: {
+            [MODULE_ID]: {
+              isChunkTile: true,
+              chunkKey: chunk.key,
+              cx: chunk.cx,
+              cy: chunk.cy,
+              sig: chunk.sig
+            }
           }
+        });
+
+        if (existing) {
+          // Keep existing tile visible directly underneath (-100001 < -100000) without mutating texture.src
           tileUpdates.push({
             _id: existing.id,
             x: chunk.x0,
             y: chunk.y0,
             width: chunk.w,
             height: chunk.h,
-            "texture.src": uploadedPath,
+            sort: -100001,
             "texture.anchorX": 0,
-            "texture.anchorY": 0,
-            [`flags.${MODULE_ID}.sig`]: chunk.sig
+            "texture.anchorY": 0
           });
-        } else {
-          tileCreates.push({
-            x: chunk.x0,
-            y: chunk.y0,
-            width: chunk.w,
-            height: chunk.h,
-            elevation: 0,
-            sort: -100000,
-            locked: true,
-            hidden: false,
-            alpha: 1,
-            texture: {
-              src: uploadedPath,
-              anchorX: 0,
-              anchorY: 0,
-              fit: "fill",
-              scaleX: 1,
-              scaleY: 1
-            },
-            flags: {
-              [MODULE_ID]: {
-                isChunkTile: true,
-                chunkKey: chunk.key,
-                cx: chunk.cx,
-                cy: chunk.cy,
-                sig: chunk.sig
-              }
-            }
-          });
+          deferredTileDeletes.push(existing.id);
+          if (existing.texture?.src && existing.texture.src !== uploadedPath) {
+            staleSrcs.push(existing.texture.src);
+          }
         }
       }
     }
   }
 
-  if (tileDeletes.length) {
-    await scene.deleteEmbeddedDocuments("Tile", tileDeletes).catch(() => {});
-  }
+  // 1. Apply non-destructive position / anchor / z-order updates
   if (tileUpdates.length) {
     await scene.updateEmbeddedDocuments("Tile", tileUpdates).catch(() => {});
   }
+
+  // 2. Create new/replacement chunk tiles on top while old tiles stay visible underneath
+  let createdTiles = [];
   if (tileCreates.length) {
-    await scene.createEmbeddedDocuments("Tile", tileCreates).catch(() => {});
+    createdTiles = await scene.createEmbeddedDocuments("Tile", tileCreates).catch((err) => {
+      console.error("West Marches Atlas | Failed to create chunk tiles:", err);
+      return [];
+    });
+  }
+
+  // 3. Wait until newly created chunk tiles finish drawing (+ short grace window for remote Player clients)
+  if (createdTiles.length) {
+    if (canvas?.ready && canvas.scene?.id === scene.id) {
+      await Promise.all(
+        createdTiles.map((doc) => doc.object?._drawing).filter(Boolean)
+      ).catch(() => {});
+    }
+    if (deferredTileDeletes.length) {
+      await new Promise((resolve) => setTimeout(resolve, 180));
+    }
+  }
+
+  // 4. Delete superseded/stale old tiles only AFTER replacement tiles are drawn
+  let deletedCount = 0;
+  if (deferredTileDeletes.length && (tileCreates.length === 0 || createdTiles.length > 0)) {
+    const validDeletes = Array.from(new Set(deferredTileDeletes)).filter((id) => scene.tiles?.has(id));
+    if (validDeletes.length) {
+      await scene.deleteEmbeddedDocuments("Tile", validDeletes).catch(() => {});
+      deletedCount = validDeletes.length;
+    }
   }
 
   // Clear legacy monolithic Level#background.src when migrating from single-image baker
@@ -432,7 +484,7 @@ export async function bakeOverworldBackground(scene, { stateOverride = null, dim
     totalChunks: plan.chunks.size,
     bakedChunks: dirtyChunks.length,
     updatedTiles: tileUpdates.length,
-    createdTiles: tileCreates.length,
-    deletedTiles: tileDeletes.length
+    createdTiles: createdTiles.length,
+    deletedTiles: deletedCount
   };
 }

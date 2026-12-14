@@ -296,10 +296,12 @@ export class WestMarchesBrushApp extends ApplicationV2 {
     this._dirtyKeys.clear();
     if (!scene) return;
 
-    await scene.setFlag(MODULE_ID, "cells", cells);
     const state = { world: scene.getFlag(MODULE_ID, "world"), cells };
-    await syncWorldJournalsAndNotes(scene, state);
-    await bakeOverworldBackground(scene);
+    await bakeOverworldBackground(scene, { stateOverride: state });
+    const savedBySync = await syncWorldJournalsAndNotes(scene, state);
+    if (!savedBySync) {
+      await scene.setFlag(MODULE_ID, "cells", cells);
+    }
     canvas?.westMarchesAtlas?.refreshOverlay();
     this.render({ force: true });
   }
@@ -616,9 +618,12 @@ export class WestMarchesBrushApp extends ApplicationV2 {
       for (const c of Object.values(cells)) {
         c.explored = hexDistance(c.wq, c.wr, 0, 0) <= 1;
       }
-      await scene.setFlag(MODULE_ID, "cells", cells);
-      await syncWorldJournalsAndNotes(scene, { world: scene.getFlag(MODULE_ID, "world"), cells });
-      await bakeOverworldBackground(scene);
+      const state = { world: scene.getFlag(MODULE_ID, "world"), cells };
+      await bakeOverworldBackground(scene, { stateOverride: state });
+      const savedBySync = await syncWorldJournalsAndNotes(scene, state);
+      if (!savedBySync) {
+        await scene.setFlag(MODULE_ID, "cells", cells);
+      }
       canvas?.westMarchesAtlas?.refreshOverlay();
     });
 
@@ -631,9 +636,11 @@ export class WestMarchesBrushApp extends ApplicationV2 {
       };
       const cur = oldState.cells[this.selectedKey] ?? oldState.cells["0,0"];
       const { state, regeneratedKeys } = regenerateLocalZone(oldState, cur.wq, cur.wr, 2, Date.now());
-      await scene.setFlag(MODULE_ID, "cells", state.cells);
-      await syncWorldJournalsAndNotes(scene, state);
-      await bakeOverworldBackground(scene);
+      await bakeOverworldBackground(scene, { stateOverride: state });
+      const savedBySync = await syncWorldJournalsAndNotes(scene, state);
+      if (!savedBySync) {
+        await scene.setFlag(MODULE_ID, "cells", state.cells);
+      }
       canvas?.westMarchesAtlas?.refreshOverlay();
       ui.notifications?.info(`Zone autour de (${cur.wq}, ${cur.wr}) régénérée (${regeneratedKeys.length} hexes mis à jour, verrous 🔒 conservés).`);
       this.render({ force: true });

@@ -55,9 +55,11 @@ async function revealHexAndNotify(scene, wq, wr, includeNeighbors = false) {
   }
   if (!newlyRevealed.length) return false;
 
-  await scene.setFlag(MODULE_ID, "cells", cells);
-  await syncWorldJournalsAndNotes(scene, { world, cells });
-  await bakeOverworldBackground(scene);
+  await bakeOverworldBackground(scene, { stateOverride: { world, cells } });
+  const savedBySync = await syncWorldJournalsAndNotes(scene, { world, cells });
+  if (!savedBySync) {
+    await scene.setFlag(MODULE_ID, "cells", cells);
+  }
   canvas?.westMarchesAtlas?.refreshOverlay();
 
   for (const c of newlyRevealed) {
