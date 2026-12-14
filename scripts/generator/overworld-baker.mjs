@@ -290,13 +290,22 @@ export async function bakeOverworldBackground(scene, { stateOverride = null, dim
     const existing = existingByKey.get(chunk.key);
     const sameSig = existing && existing.getFlag(MODULE_ID, "sig") === chunk.sig;
     if (sameSig) {
-      if (existing.x !== chunk.x0 || existing.y !== chunk.y0 || existing.width !== chunk.w || existing.height !== chunk.h) {
+      if (
+        existing.x !== chunk.x0 ||
+        existing.y !== chunk.y0 ||
+        existing.width !== chunk.w ||
+        existing.height !== chunk.h ||
+        existing.texture?.anchorX !== 0 ||
+        existing.texture?.anchorY !== 0
+      ) {
         tileUpdates.push({
           _id: existing.id,
           x: chunk.x0,
           y: chunk.y0,
           width: chunk.w,
-          height: chunk.h
+          height: chunk.h,
+          "texture.anchorX": 0,
+          "texture.anchorY": 0
         });
       }
     } else {
@@ -356,6 +365,8 @@ export async function bakeOverworldBackground(scene, { stateOverride = null, dim
             width: chunk.w,
             height: chunk.h,
             "texture.src": uploadedPath,
+            "texture.anchorX": 0,
+            "texture.anchorY": 0,
             [`flags.${MODULE_ID}.sig`]: chunk.sig
           });
         } else {
@@ -371,8 +382,8 @@ export async function bakeOverworldBackground(scene, { stateOverride = null, dim
             alpha: 1,
             texture: {
               src: uploadedPath,
-              anchorX: 0.5,
-              anchorY: 0.5,
+              anchorX: 0,
+              anchorY: 0,
               fit: "fill",
               scaleX: 1,
               scaleY: 1

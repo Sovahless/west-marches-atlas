@@ -204,7 +204,7 @@ export class WestMarchesStudioApp extends ApplicationV2 {
             [MODULE_ID]: {
               isOverworld: true,
               gridSchemaVersion: 2,
-              bakeSchemaVersion: 4,
+              bakeSchemaVersion: 5,
               world: state.world,
               cells: state.cells
             }
@@ -243,7 +243,7 @@ export class WestMarchesStudioApp extends ApplicationV2 {
             width: dims.width,
             height: dims.height,
             [`flags.${MODULE_ID}.gridSchemaVersion`]: 2,
-            [`flags.${MODULE_ID}.bakeSchemaVersion`]: 4,
+            [`flags.${MODULE_ID}.bakeSchemaVersion`]: 5,
             [`flags.${MODULE_ID}.world`]: state.world,
             [`flags.${MODULE_ID}.cells`]: state.cells
           });
