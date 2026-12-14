@@ -148,7 +148,7 @@ async function migrateExistingOverworldScenes() {
 
     const flagGridVer = scene.getFlag(MODULE_ID, "gridSchemaVersion");
     const flagBakeVer = scene.getFlag(MODULE_ID, "bakeSchemaVersion");
-    if (flagGridVer === 2 && rawWorld.gridSchemaVersion === 2 && flagBakeVer === 3) continue;
+    if (flagGridVer === 2 && rawWorld.gridSchemaVersion === 2 && flagBakeVer === 4) continue;
 
     // Remove legacy module-created arrow tokens so GMs cleanly use their own Party/Group Actor token
     const arrowIds = (scene.tokens?.contents ?? [])
@@ -165,7 +165,7 @@ async function migrateExistingOverworldScenes() {
 
     await scene.update({
       [`flags.${MODULE_ID}.gridSchemaVersion`]: 2,
-      [`flags.${MODULE_ID}.bakeSchemaVersion`]: 3,
+      [`flags.${MODULE_ID}.bakeSchemaVersion`]: 4,
       [`flags.${MODULE_ID}.world`]: world,
       [`flags.${MODULE_ID}.cells`]: cells
     });
@@ -210,7 +210,7 @@ async function migrateExistingOverworldScenes() {
   }
 
   if (migrated > 0) {
-    ui.notifications?.info(`West Marches Atlas v1.0.3 : ${migrated} carte(s) réalignée(s) et re-cuite(s) sur la grille HEXODDR !`);
+    ui.notifications?.info(`West Marches Atlas v1.1.0 : ${migrated} carte(s) convertie(s) en rendu rapide par chunks 12×12 !`);
   }
 }
 

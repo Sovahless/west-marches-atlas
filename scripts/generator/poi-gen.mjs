@@ -171,48 +171,102 @@ function buildJournalPagesData(cell, poi) {
 }
 
 /**
- * Synchronize all POI JournalEntries (2 pages: Explorer OBSERVER on reveal + GM Secret) and Scene NoteDocuments!
+ * Create (on demand) the 2-page JournalEntry for a single POI hex when the GM inspects an unexplored POI.
+ */
+export async function ensurePoiJournal(scene, key) {
+  if (!scene || !key || !game.user?.isGM) return null;
+  const cells = foundry.utils.deepClone(scene.getFlag("west-marches-atlas", "cells"));
+  const cell = cells?.[key];
+  if (!cell?.poi) return null;
+
+  const existing = cell.poi.journalId ? game.journal?.get(cell.poi.journalId) : null;
+  if (existing) return existing;
+
+  const folder = await ensureJournalFolder();
+  const journal = await JournalEntry.create({
+    name: cell.poi.name,
+    folder: folder?.id ?? null,
+    ownership: { default: CONST.DOCUMENT_OWNERSHIP_LEVELS.OBSERVER },
+    pages: buildJournalPagesData(cell, cell.poi),
+    flags: {
+      "west-marches-atlas": {
+        sceneId: scene.id,
+        wq: cell.wq,
+        wr: cell.wr,
+        poiType: cell.poi.type
+      }
+    }
+  });
+  cell.poi.journalId = journal.id;
+  await scene.setFlag("west-marches-atlas", "cells", cells);
+  return journal;
+}
+
+/**
+ * Lazy & batched POI Journal + Note synchronizer:
+ * - Only creates JournalEntries for EXPLORED POIs (or updates existing ones) in ONE batched createDocuments call!
+ * - Undiscovered POIs create zero DB overhead during world generation or +6 expansions until discovered (or inspected).
  */
 export async function syncWorldJournalsAndNotes(scene, state) {
   if (!scene || !state || !game.user?.isGM) return false;
-  const folder = await ensureJournalFolder();
   const { world, cells } = state;
   let flagsDirty = false;
+  let folder = null;
+  const getFolder = async () => {
+    if (!folder) folder = await ensureJournalFolder();
+    return folder;
+  };
 
+  // Pass 1: Collect explored POIs missing a JournalEntry and batch-create in 1 DB operation
+  const missingEntries = [];
+  for (const [key, cell] of Object.entries(cells)) {
+    if (!cell.poi || !cell.explored) continue;
+    const off = worldAxialToOffset(cell.wq, cell.wr, world.hubOffset);
+    if (off.i < 1 || off.i > world.rows || off.j < 1 || off.j > world.cols) continue;
+    const existing = cell.poi.journalId ? game.journal?.get(cell.poi.journalId) : null;
+    if (!existing) {
+      missingEntries.push({ key, cell });
+    }
+  }
+
+  if (missingEntries.length) {
+    const f = await getFolder();
+    const payloads = missingEntries.map(({ cell }) => ({
+      name: cell.poi.name,
+      folder: f?.id ?? null,
+      ownership: { default: CONST.DOCUMENT_OWNERSHIP_LEVELS.OBSERVER },
+      pages: buildJournalPagesData(cell, cell.poi),
+      flags: {
+        "west-marches-atlas": {
+          sceneId: scene.id,
+          wq: cell.wq,
+          wr: cell.wr,
+          poiType: cell.poi.type
+        }
+      }
+    }));
+    const createdJournals = await JournalEntry.createDocuments(payloads);
+    for (let idx = 0; idx < createdJournals.length; idx++) {
+      missingEntries[idx].cell.poi.journalId = createdJournals[idx].id;
+      flagsDirty = true;
+    }
+  }
+
+  // Pass 2: Sync existing Journal page ownership & Scene NoteDocuments in batches
+  const desiredIcon = "icons/svg/book.svg";
+  const desiredIconSize = 32;
   const noteCreates = [];
   const noteUpdates = [];
+  const noteDeletes = [];
 
   for (const [key, cell] of Object.entries(cells)) {
     if (!cell.poi) continue;
     const poi = cell.poi;
-    const poiDef = POIS[poi.type] || POIS.ruins;
     const off = worldAxialToOffset(cell.wq, cell.wr, world.hubOffset);
     if (off.i < 1 || off.i > world.rows || off.j < 1 || off.j > world.cols) continue;
 
-    // Place a discreet 32px Journal book badge at the bottom-right corner so it never duplicates the baked medallion
-    const center = hexCenterPixel(off.i, off.j, world.hexSize);
-    const pinPos = { x: Math.round(center.x + world.hexSize * 0.23), y: Math.round(center.y + world.hexSize * 0.22) };
-
-    // 1. JournalEntry sync
-    let journal = poi.journalId ? game.journal?.get(poi.journalId) : null;
-    if (!journal) {
-      journal = await JournalEntry.create({
-        name: poi.name,
-        folder: folder?.id ?? null,
-        ownership: { default: CONST.DOCUMENT_OWNERSHIP_LEVELS.OBSERVER },
-        pages: buildJournalPagesData(cell, poi),
-        flags: {
-          "west-marches-atlas": {
-            sceneId: scene.id,
-            wq: cell.wq,
-            wr: cell.wr,
-            poiType: poi.type
-          }
-        }
-      });
-      poi.journalId = journal.id;
-      flagsDirty = true;
-    } else {
+    const journal = poi.journalId ? game.journal?.get(poi.journalId) : null;
+    if (journal) {
       const explorerPage = journal.pages.find((p) => p.name === "Notes des Explorateurs");
       const desiredLevel = cell.explored
         ? CONST.DOCUMENT_OWNERSHIP_LEVELS.OBSERVER
@@ -225,32 +279,37 @@ export async function syncWorldJournalsAndNotes(scene, state) {
       }
     }
 
-    // 2. Scene NoteDocument sync (undiscovered POIs remain hidden until cell.explored becomes true)
-    const desiredIcon = "icons/svg/book.svg";
-    const desiredIconSize = 32;
     const existingNote = poi.noteId ? scene.notes?.get(poi.noteId) : null;
+    if (!cell.explored) {
+      if (existingNote) {
+        noteDeletes.push(existingNote.id);
+        poi.noteId = null;
+        flagsDirty = true;
+      }
+      continue;
+    }
+
+    if (!journal) continue;
+
+    // Place a discreet 32px Journal book badge at the bottom-right corner so it never duplicates the baked medallion
+    const center = hexCenterPixel(off.i, off.j, world.hexSize);
+    const pinPos = { x: Math.round(center.x + world.hexSize * 0.23), y: Math.round(center.y + world.hexSize * 0.22) };
 
     if (!existingNote) {
-      if (cell.explored) {
-        noteCreates.push({
-          _cellKey: key,
-          entryId: journal.id,
-          pageId: journal.pages.find((p) => p.name === "Notes des Explorateurs")?.id ?? null,
-          x: pinPos.x,
-          y: pinPos.y,
-          iconSize: desiredIconSize,
-          text: poi.name,
-          texture: { src: desiredIcon, anchorX: 0.5, anchorY: 0.5, fit: "contain" },
-          fontSize: 18,
-          textColor: "#fef3c7",
-          textAnchor: CONST.TEXT_ANCHOR_POINTS.BOTTOM,
-          flags: { "west-marches-atlas": { cellKey: key, kind: "poi" } }
-        });
-      }
-    } else if (!cell.explored) {
-      await scene.deleteEmbeddedDocuments("Note", [existingNote.id]).catch(() => {});
-      poi.noteId = null;
-      flagsDirty = true;
+      noteCreates.push({
+        _cellKey: key,
+        entryId: journal.id,
+        pageId: journal.pages.find((p) => p.name === "Notes des Explorateurs")?.id ?? null,
+        x: pinPos.x,
+        y: pinPos.y,
+        iconSize: desiredIconSize,
+        text: poi.name,
+        texture: { src: desiredIcon, anchorX: 0.5, anchorY: 0.5, fit: "contain" },
+        fontSize: 18,
+        textColor: "#fef3c7",
+        textAnchor: CONST.TEXT_ANCHOR_POINTS.BOTTOM,
+        flags: { "west-marches-atlas": { cellKey: key, kind: "poi" } }
+      });
     } else if (
       existingNote.x !== pinPos.x ||
       existingNote.y !== pinPos.y ||
@@ -269,10 +328,12 @@ export async function syncWorldJournalsAndNotes(scene, state) {
     }
   }
 
+  if (noteDeletes.length) {
+    await scene.deleteEmbeddedDocuments("Note", noteDeletes).catch(() => {});
+  }
   if (noteUpdates.length) {
     await scene.updateEmbeddedDocuments("Note", noteUpdates).catch(() => {});
   }
-
   if (noteCreates.length) {
     const cleanPayloads = noteCreates.map(({ _cellKey, ...rest }) => rest);
     const created = await scene.createEmbeddedDocuments("Note", cleanPayloads).catch((err) => {

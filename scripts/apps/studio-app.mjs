@@ -204,7 +204,7 @@ export class WestMarchesStudioApp extends ApplicationV2 {
             [MODULE_ID]: {
               isOverworld: true,
               gridSchemaVersion: 2,
-              bakeSchemaVersion: 3,
+              bakeSchemaVersion: 4,
               world: state.world,
               cells: state.cells
             }
@@ -239,38 +239,16 @@ export class WestMarchesStudioApp extends ApplicationV2 {
           const { state, shiftDelta, addedCount } = expandWorldData(oldState, direction);
           const dims = computeOverworldDimensions(state.world.cols, state.world.rows, state.world.hexSize);
 
-          // Bake and upload the resized background BEFORE updating Scene dimensions/levels so Foundry redraws atomically
-          const bakeRes = await bakeOverworldBackground(scene, {
-            stateOverride: state,
-            dimsOverride: dims,
-            applyToLevel: false
-          });
-
-          const targetLevel = scene.firstLevel ?? scene.initialLevel;
-          const levelsData = scene.levels.map((l) => {
-            const obj = l.toObject();
-            if (targetLevel && l.id === targetLevel.id && bakeRes?.uploadedPath) {
-              obj.background = { ...(obj.background || {}), src: bakeRes.uploadedPath, color: "#121016" };
-            }
-            return obj;
-          });
-
           await scene.update({
             width: dims.width,
             height: dims.height,
-            levels: levelsData,
             [`flags.${MODULE_ID}.gridSchemaVersion`]: 2,
-            [`flags.${MODULE_ID}.bakeSchemaVersion`]: 3,
-            [`flags.${MODULE_ID}.bakeRev`]: bakeRes?.nextRev ?? 1,
+            [`flags.${MODULE_ID}.bakeSchemaVersion`]: 4,
             [`flags.${MODULE_ID}.world`]: state.world,
             [`flags.${MODULE_ID}.cells`]: state.cells
           });
 
-          if (bakeRes?.previousSrc && bakeRes.previousSrc !== bakeRes.uploadedPath) {
-            PIXI.Assets?.unload?.(bakeRes.previousSrc).catch(() => {});
-          }
-
-          // If expanded North or West, shift tokens (exact float HEXODDR snap), notes, drawings & tiles identically
+          // If expanded North or West, shift tokens (exact float HEXODDR snap), notes, drawings & manual tiles
           if (shiftDelta.dx !== 0 || shiftDelta.dy !== 0) {
             const tokenUpdates = scene.tokens.map((doc) => {
               const raw = { x: (doc.x ?? 0) + shiftDelta.dx, y: (doc.y ?? 0) + shiftDelta.dy };
@@ -305,20 +283,30 @@ export class WestMarchesStudioApp extends ApplicationV2 {
               await scene.updateEmbeddedDocuments("Note", noteUpdates).catch(() => {});
             }
 
-            const shiftCollection = async (embeddedName) => {
-              const col = scene.getEmbeddedCollection(embeddedName);
-              const updates = col.map((doc) => ({
+            const drawingUpdates = (scene.drawings ?? []).map((doc) => ({
+              _id: doc.id,
+              x: Math.round((doc.x ?? 0) + shiftDelta.dx),
+              y: Math.round((doc.y ?? 0) + shiftDelta.dy)
+            }));
+            if (drawingUpdates.length) {
+              await scene.updateEmbeddedDocuments("Drawing", drawingUpdates).catch(() => {});
+            }
+
+            // Only shift manual non-chunk tiles (chunk tiles are positioned/updated incrementally by bakeOverworldBackground)
+            const manualTileUpdates = (scene.tiles ?? [])
+              .filter((doc) => !doc.getFlag(MODULE_ID, "isChunkTile"))
+              .map((doc) => ({
                 _id: doc.id,
                 x: Math.round((doc.x ?? 0) + shiftDelta.dx),
                 y: Math.round((doc.y ?? 0) + shiftDelta.dy)
               }));
-              if (updates.length) await scene.updateEmbeddedDocuments(embeddedName, updates).catch(() => {});
-            };
-            await shiftCollection("Drawing");
-            await shiftCollection("Tile");
+            if (manualTileUpdates.length) {
+              await scene.updateEmbeddedDocuments("Tile", manualTileUpdates).catch(() => {});
+            }
           }
 
           await syncWorldJournalsAndNotes(scene, state);
+          await bakeOverworldBackground(scene, { stateOverride: state, dimsOverride: dims });
           canvas.westMarchesAtlas?.refreshOverlay();
           ui.notifications?.info(`Extension (${direction}) réussie : +${addedCount} nouveaux hexagones générés !`);
           this.render({ force: true });

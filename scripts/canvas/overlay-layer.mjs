@@ -174,6 +174,17 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
 
     const xrayEnabled = game.user?.isGM && Boolean(game.settings.get(MODULE_ID, "gmXrayFog"));
     const showCoords = Boolean(game.settings.get(MODULE_ID, "showHexCoords"));
+    this.xrayContainer.cullable = true;
+    this.labelsContainer.cullable = true;
+    const texCache = new Map();
+    const getTex = (p) => {
+      let t = texCache.get(p);
+      if (!t) {
+        t = PIXI.Texture.from(p);
+        texCache.set(p, t);
+      }
+      return t;
+    };
 
     // 1. GM X-Ray Under-Fog Overlay
     if (xrayEnabled) {
@@ -184,7 +195,7 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
         if (cell.explored) continue;
 
         const texPath = `${ASSET_ROOT}/hexes/${cell.biome}_0${cell.variant || 1}.webp`;
-        const sprite = PIXI.Sprite.from(texPath);
+        const sprite = new PIXI.Sprite(getTex(texPath));
         sprite.anchor.set(0.5, 0.5);
         sprite.position.set(center.x, center.y);
         sprite.width = hexW * 0.98;

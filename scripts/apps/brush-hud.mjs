@@ -19,7 +19,7 @@ import {
 } from "../constants.mjs";
 import { generateHexBattlemap } from "../generator/battlemap-gen.mjs";
 import { bakeOverworldBackground } from "../generator/overworld-baker.mjs";
-import { makePoiRecord, syncWorldJournalsAndNotes } from "../generator/poi-gen.mjs";
+import { ensurePoiJournal, makePoiRecord, syncWorldJournalsAndNotes } from "../generator/poi-gen.mjs";
 import { regenerateLocalZone } from "../generator/world-gen.mjs";
 
 const { ApplicationV2 } = foundry.applications.api;
@@ -560,10 +560,10 @@ export class WestMarchesBrushApp extends ApplicationV2 {
       });
     }
 
-    el.querySelector('[data-action="openPoiJournal"]')?.addEventListener("click", () => {
-      const cells = canvas?.scene?.getFlag(MODULE_ID, "cells");
-      const jId = cells?.[this.selectedKey]?.poi?.journalId;
-      const journal = jId ? game.journal?.get(jId) : null;
+    el.querySelector('[data-action="openPoiJournal"]')?.addEventListener("click", async () => {
+      const scene = canvas?.scene;
+      if (!scene) return;
+      const journal = await ensurePoiJournal(scene, this.selectedKey);
       if (journal) journal.sheet.render({ force: true });
     });
 

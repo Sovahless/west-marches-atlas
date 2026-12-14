@@ -172,12 +172,14 @@ export function evaluateWorldTerrain(
  */
 export function smoothRegionalBiomes(cells, { preset = "frontier", targetKeys = null } = {}) {
   const keySet = targetKeys ? new Set(targetKeys) : null;
+  const iterKeys = keySet ? Array.from(keySet) : Object.keys(cells);
   const canMutate = (k, cell) => Boolean(cell) && (!keySet || keySet.has(k)) && !cell.locked && !(cell.wq === 0 && cell.wr === 0);
 
   // Pass A: Heal small inland water puddles & shape clean coastal shelves
   const visitedWater = new Set();
-  for (const [startKey, startCell] of Object.entries(cells)) {
-    if (visitedWater.has(startKey) || !BIOMES[startCell.biome]?.isWater) continue;
+  for (const startKey of iterKeys) {
+    const startCell = cells[startKey];
+    if (!startCell || visitedWater.has(startKey) || !BIOMES[startCell.biome]?.isWater) continue;
     const queue = [startKey];
     const comp = [];
     let touchesBorder = false;
@@ -211,7 +213,8 @@ export function smoothRegionalBiomes(cells, { preset = "frontier", targetKeys = 
     }
   }
 
-  for (const [k, cell] of Object.entries(cells)) {
+  for (const k of iterKeys) {
+    const cell = cells[k];
     if (!canMutate(k, cell) || !BIOMES[cell.biome]?.isWater) continue;
     let touchesLand = false;
     for (const d of HEX_DIRS) {
@@ -225,14 +228,31 @@ export function smoothRegionalBiomes(cells, { preset = "frontier", targetKeys = 
     else cell.biome = (cell.elevation ?? 0.25) < 0.32 ? "deep_ocean" : "coast";
   }
 
-  // Pass B: 2-pass anti-confetti & ecotone clash filter on land cells
+  // Pass B: 2-pass anti-confetti & ecotone clash filter (scoped to iterKeys + 1-ring read snapshot when targeted)
   const HOT_ARID = new Set(["desert", "badlands"]);
   const COLD_WET = new Set(["snow_peaks", "taiga", "swamp", "forest"]);
+  let scopeKeys = iterKeys;
+  if (keySet) {
+    const scopeSet = new Set(iterKeys);
+    for (const k of iterKeys) {
+      const c = cells[k];
+      if (!c) continue;
+      for (const d of HEX_DIRS) {
+        const nk = cellKey(c.wq + d.dq, c.wr + d.dr);
+        if (cells[nk]) scopeSet.add(nk);
+      }
+    }
+    scopeKeys = Array.from(scopeSet);
+  }
 
   for (let pass = 0; pass < 2; pass++) {
-    const snap = new Map(Object.entries(cells).map(([k, c]) => [k, c.biome]));
+    const snap = new Map();
+    for (const sk of scopeKeys) {
+      if (cells[sk]) snap.set(sk, cells[sk].biome);
+    }
 
-    for (const [k, cell] of Object.entries(cells)) {
+    for (const k of iterKeys) {
+      const cell = cells[k];
       if (!canMutate(k, cell)) continue;
       const curBiome = snap.get(k);
       if (BIOMES[curBiome]?.isWater) continue;
@@ -444,8 +464,53 @@ export function sanitizeCellNetworks(cells, { pruneHalfEdges = true } = {}) {
   }
 }
 
+class MinHeap {
+  constructor() {
+    this.items = [];
+  }
+  get size() {
+    return this.items.length;
+  }
+  push(key, f) {
+    const arr = this.items;
+    arr.push({ key, f });
+    let i = arr.length - 1;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (arr[p].f <= arr[i].f) break;
+      const tmp = arr[p];
+      arr[p] = arr[i];
+      arr[i] = tmp;
+      i = p;
+    }
+  }
+  pop() {
+    const arr = this.items;
+    const top = arr[0];
+    const last = arr.pop();
+    if (arr.length > 0) {
+      arr[0] = last;
+      let i = 0;
+      const n = arr.length;
+      while (true) {
+        let best = i;
+        const l = (i << 1) + 1;
+        const r = l + 1;
+        if (l < n && arr[l].f < arr[best].f) best = l;
+        if (r < n && arr[r].f < arr[best].f) best = r;
+        if (best === i) break;
+        const tmp = arr[i];
+        arr[i] = arr[best];
+        arr[best] = tmp;
+        i = best;
+      }
+    }
+    return top;
+  }
+}
+
 /**
- * Connect Hub (0,0) to POIs via A* road network with 0.35x cost multiplier on already-built road edges.
+ * Connect Hub (0,0) to POIs via binary-heap A* road network with 0.32x cost multiplier on already-built road edges.
  */
 export function generateRoads(cells, targetPoiKeys = null) {
   const hub = cells["0,0"];
@@ -467,28 +532,21 @@ export function generateRoads(cells, targetPoiKeys = null) {
   for (const goal of destinations) {
     const startKey = "0,0";
     const goalKey = cellKey(goal.wq, goal.wr);
-    const open = new Map([[startKey, 0]]);
+    const heap = new MinHeap();
+    heap.push(startKey, 0);
     const cameFrom = new Map();
     const gScore = new Map([[startKey, 0]]);
     const closed = new Set();
 
     let found = false;
-    while (open.size > 0) {
-      let currentKey = null;
-      let bestF = Infinity;
-      for (const [k, f] of open.entries()) {
-        if (f < bestF) {
-          bestF = f;
-          currentKey = k;
-        }
-      }
-      if (!currentKey) break;
+    while (heap.size > 0) {
+      const { key: currentKey } = heap.pop();
+      if (closed.has(currentKey)) continue;
       if (currentKey === goalKey) {
         found = true;
         break;
       }
 
-      open.delete(currentKey);
       closed.add(currentKey);
       const cur = cells[currentKey];
 
@@ -510,7 +568,7 @@ export function generateRoads(cells, targetPoiKeys = null) {
         if (tentativeG < (gScore.get(nKey) ?? Infinity)) {
           cameFrom.set(nKey, { prevKey: currentKey, dir: d });
           gScore.set(nKey, tentativeG);
-          open.set(nKey, tentativeG + hexDistance(nq, nr, goal.wq, goal.wr) * 0.9);
+          heap.push(nKey, tentativeG + hexDistance(nq, nr, goal.wq, goal.wr) * 0.9);
         }
       }
     }
