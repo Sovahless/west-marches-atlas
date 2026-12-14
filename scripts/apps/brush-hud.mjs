@@ -14,6 +14,7 @@ import {
   hexCenterPixel,
   hexDistance,
   oppositeDir,
+  traceHexLine,
   worldAxialToOffset
 } from "../constants.mjs";
 import { generateHexBattlemap } from "../generator/battlemap-gen.mjs";
@@ -56,13 +57,17 @@ export class WestMarchesBrushApp extends ApplicationV2 {
 
     this._pendingCells = null;
     this._dirtyKeys = new Set();
+    this._strokeVisitedKeys = new Set();
     this._prevDragHex = null;
+    this._linkAnchor = null;
+    this._strokeMovedAcrossHex = false;
   }
 
   _installCanvasTool() {
     const layer = canvas?.westMarchesAtlas;
     if (!layer) return;
     layer.setSelectedHex(this.selectedKey);
+    layer.setLinkAnchorHex(this.mode === "link" ? this._linkAnchor?.key ?? null : null);
     layer.setToolHandler({
       capturePointer: this.mode !== "inspect",
       onHexClick: (info) => this._handleHexPointer(info, true),
@@ -70,6 +75,11 @@ export class WestMarchesBrushApp extends ApplicationV2 {
       onHexDrag: (info) => this._handleHexPointer(info, false),
       onHexUp: () => this._commitStroke()
     });
+  }
+
+  _clearLinkAnchor() {
+    this._linkAnchor = null;
+    canvas?.westMarchesAtlas?.setLinkAnchorHex(null);
   }
 
   async inspectHexKey(key, { pan = false } = {}) {
@@ -95,6 +105,7 @@ export class WestMarchesBrushApp extends ApplicationV2 {
   }
 
   _onClose(options) {
+    this._clearLinkAnchor();
     canvas?.westMarchesAtlas?.setToolHandler(null);
     super._onClose(options);
   }
@@ -108,14 +119,58 @@ export class WestMarchesBrushApp extends ApplicationV2 {
     return this._pendingCells;
   }
 
-  _applyToRadius(cells, centerQ, centerR, radius, fn) {
+  _applyToRadius(cells, centerQ, centerR, radius, fn, previewColor = 0xfacc15) {
     const rad = radius > 1 ? 1 : 0;
     for (const cell of Object.values(cells)) {
       if (hexDistance(cell.wq, cell.wr, centerQ, centerR) <= rad) {
+        const k = cellKey(cell.wq, cell.wr);
+        if (this._strokeVisitedKeys.has(k)) continue;
+        this._strokeVisitedKeys.add(k);
         fn(cell);
-        this._dirtyKeys.add(cellKey(cell.wq, cell.wr));
-        canvas?.westMarchesAtlas?.drawHexPreview(cell.wq, cell.wr);
+        this._dirtyKeys.add(k);
+        canvas?.westMarchesAtlas?.drawHexPreview(cell.wq, cell.wr, previewColor);
       }
+    }
+  }
+
+  _applyLinkStep(cells, fromQ, fromR, toQ, toR) {
+    const steps = traceHexLine(fromQ, fromR, toQ, toR);
+    const prop = this.linkKind; // "rivers" | "roads"
+    const isRiver = prop === "rivers";
+    const isErase = this.linkAction === "erase";
+
+    for (let idx = 0; idx < steps.length - 1; idx++) {
+      const sA = steps[idx];
+      const sB = steps[idx + 1];
+      const kA = cellKey(sA.wq, sA.wr);
+      const kB = cellKey(sB.wq, sB.wr);
+      const cellA = cells[kA];
+      const cellB = cells[kB];
+      if (!cellA || !cellB) continue;
+
+      const dq = sB.wq - sA.wq;
+      const dr = sB.wr - sA.wr;
+      const dirIdx = HEX_DIRS.findIndex((d) => d.dq === dq && d.dr === dr);
+      if (dirIdx < 0) continue;
+
+      const opp = oppositeDir(dirIdx);
+      cellA[prop] = cellA[prop] || [];
+      cellB[prop] = cellB[prop] || [];
+
+      if (!isErase) {
+        if (!cellA[prop].includes(dirIdx)) cellA[prop].push(dirIdx);
+        if (!cellB[prop].includes(opp)) cellB[prop].push(opp);
+        // Protect hand-painted rivers/roads from procedural orphan pruning
+        cellA.locked = true;
+        cellB.locked = true;
+      } else {
+        cellA[prop] = cellA[prop].filter((x) => x !== dirIdx);
+        cellB[prop] = cellB[prop].filter((x) => x !== opp);
+      }
+
+      this._dirtyKeys.add(kA);
+      this._dirtyKeys.add(kB);
+      canvas?.westMarchesAtlas?.drawLinkPreview(cellA, cellB, dirIdx, { isRiver, isErase });
     }
   }
 
@@ -136,24 +191,42 @@ export class WestMarchesBrushApp extends ApplicationV2 {
     const cell = cells[info.key];
     if (!cell) return;
 
-    if (this.mode === "biome") {
-      this._applyToRadius(cells, info.wq, info.wr, this.brushRadius, (c) => {
-        c.biome = this.selectedBiome;
-        if (this.autoLockPainted) c.locked = true;
-      });
-    } else if (this.mode === "fog") {
-      const reveal = this.fogAction === "reveal";
-      this._applyToRadius(cells, info.wq, info.wr, this.brushRadius, (c) => {
-        c.explored = reveal;
-      });
+    if (isDown) {
+      this._strokeVisitedKeys.clear();
+      this._strokeMovedAcrossHex = false;
+    }
+
+    if (this.mode === "biome" || this.mode === "fog") {
+      const isBiome = this.mode === "biome";
+      const previewColor = isBiome ? 0xfacc15 : (this.fogAction === "reveal" ? 0x4ade80 : 0x64748b);
+      const applyFn = isBiome
+        ? (c) => {
+            c.biome = this.selectedBiome;
+            if (this.autoLockPainted) c.locked = true;
+          }
+        : (c) => {
+            c.explored = this.fogAction === "reveal";
+          };
+
+      if (isDown || !this._prevDragHex) {
+        this._applyToRadius(cells, info.wq, info.wr, this.brushRadius, applyFn, previewColor);
+      } else {
+        for (const step of traceHexLine(this._prevDragHex.wq, this._prevDragHex.wr, info.wq, info.wr)) {
+          this._applyToRadius(cells, step.wq, step.wr, this.brushRadius, applyFn, previewColor);
+        }
+      }
+      this._prevDragHex = { wq: info.wq, wr: info.wr, key: info.key };
     } else if (this.mode === "lock") {
-      if (isDown || !this._dirtyKeys.has(info.key)) {
+      if (isDown || !this._strokeVisitedKeys.has(info.key)) {
+        this._strokeVisitedKeys.add(info.key);
         cell.locked = !cell.locked;
         this._dirtyKeys.add(info.key);
         canvas?.westMarchesAtlas?.drawHexPreview(cell.wq, cell.wr, cell.locked ? 0xef4444 : 0x4ade80, 0.35);
       }
+      this._prevDragHex = { wq: info.wq, wr: info.wr, key: info.key };
     } else if (this.mode === "poi") {
-      if (!isDown) return;
+      if (!isDown || this._strokeVisitedKeys.has(info.key)) return;
+      this._strokeVisitedKeys.add(info.key);
       if (this.selectedPoi === "erase") {
         if (cell.poi?.type === "hub_bastion") {
           ui.notifications?.warn("Impossible de supprimer le Bastion de départ (0, 0) ici.");
@@ -170,41 +243,50 @@ export class WestMarchesBrushApp extends ApplicationV2 {
     } else if (this.mode === "link") {
       if (isDown) {
         this._prevDragHex = { wq: info.wq, wr: info.wr, key: info.key };
-        canvas?.westMarchesAtlas?.drawHexPreview(info.wq, info.wr, 0x38bdf8, 0.35);
+        if (this._linkAnchor) {
+          if (this._linkAnchor.key === info.key) {
+            // Re-clicking the active anchor hex ends the click-to-click chain cleanly
+            this._clearLinkAnchor();
+            this._prevDragHex = null;
+            this.render({ force: true });
+            return;
+          }
+          // Click-to-click chain: connect anchor -> clicked hex and advance anchor
+          this._applyLinkStep(cells, this._linkAnchor.wq, this._linkAnchor.wr, info.wq, info.wr);
+          this._linkAnchor = { wq: info.wq, wr: info.wr, key: info.key };
+          canvas?.westMarchesAtlas?.setLinkAnchorHex(info.key);
+        } else {
+          canvas?.westMarchesAtlas?.drawHexPreview(info.wq, info.wr, this.linkKind === "rivers" ? 0x38bdf8 : 0xfacc15, 0.30);
+        }
         return;
       }
+
       if (this._prevDragHex && this._prevDragHex.key !== info.key) {
-        const prev = cells[this._prevDragHex.key];
-        const dq = info.wq - this._prevDragHex.wq;
-        const dr = info.wr - this._prevDragHex.wr;
-        const dirIdx = HEX_DIRS.findIndex((d) => d.dq === dq && d.dr === dr);
-        if (dirIdx >= 0 && prev) {
-          const opp = oppositeDir(dirIdx);
-          const prop = this.linkKind; // "rivers" | "roads"
-          prev[prop] = prev[prop] || [];
-          cell[prop] = cell[prop] || [];
-          if (this.linkAction === "add") {
-            if (!prev[prop].includes(dirIdx)) prev[prop].push(dirIdx);
-            if (!cell[prop].includes(opp)) cell[prop].push(opp);
-          } else {
-            prev[prop] = prev[prop].filter((x) => x !== dirIdx);
-            cell[prop] = cell[prop].filter((x) => x !== opp);
-          }
-          this._dirtyKeys.add(prev ? this._prevDragHex.key : info.key);
-          this._dirtyKeys.add(info.key);
-          canvas?.westMarchesAtlas?.drawHexPreview(info.wq, info.wr, 0x38bdf8, 0.45);
-          this._prevDragHex = { wq: info.wq, wr: info.wr, key: info.key };
-        }
+        this._strokeMovedAcrossHex = true;
+        this._clearLinkAnchor();
+        this._applyLinkStep(cells, this._prevDragHex.wq, this._prevDragHex.wr, info.wq, info.wr);
+        this._prevDragHex = { wq: info.wq, wr: info.wr, key: info.key };
       }
     }
   }
 
   async _commitStroke() {
+    const prevHex = this._prevDragHex;
+    const movedAcross = this._strokeMovedAcrossHex;
     this._prevDragHex = null;
+    this._strokeMovedAcrossHex = false;
+    this._strokeVisitedKeys.clear();
     canvas?.westMarchesAtlas?.clearPreview();
+
     if (!this._pendingCells || !this._dirtyKeys.size) {
       this._pendingCells = null;
       this._dirtyKeys.clear();
+      // Single click on first hex in link mode sets click-to-click start anchor
+      if (this.mode === "link" && !movedAcross && prevHex && !this._linkAnchor) {
+        this._linkAnchor = prevHex;
+        canvas?.westMarchesAtlas?.setLinkAnchorHex(prevHex.key);
+        this.render({ force: true });
+      }
       return;
     }
 
@@ -328,15 +410,21 @@ export class WestMarchesBrushApp extends ApplicationV2 {
     } else if (this.mode === "link") {
       bodyHtml = `
         <div class="wma-section">
-          <p class="wma-muted">Maintenez le clic et glissez d'un hexagone à son voisin pour tracer ou effacer :</p>
+          <p class="wma-muted"><strong>Glissez</strong> sur les hexagones <strong>OU cliquez</strong> Case A puis Case B, C… (verrouille 🔒 automatiquement les cases tracées) :</p>
           <div class="wma-field-row" style="margin-bottom:6px;">
             <button type="button" class="wma-btn ${this.linkKind === "roads" ? "is-active" : ""}" data-link-kind="roads"><i class="fa-solid fa-road"></i> Route</button>
             <button type="button" class="wma-btn ${this.linkKind === "rivers" ? "is-active" : ""}" data-link-kind="rivers"><i class="fa-solid fa-water"></i> Rivière</button>
           </div>
-          <div class="wma-field-row">
+          <div class="wma-field-row" style="margin-bottom:6px;">
             <button type="button" class="wma-btn ${this.linkAction === "add" ? "is-active" : ""}" data-link-action="add"><i class="fa-solid fa-pen"></i> Tracer</button>
             <button type="button" class="wma-btn wma-btn-danger ${this.linkAction === "erase" ? "is-active" : ""}" data-link-action="erase"><i class="fa-solid fa-eraser"></i> Effacer</button>
           </div>
+          ${this._linkAnchor ? `
+            <div class="wma-inspect-tip" style="margin-top:6px;margin-bottom:0;justify-content:space-between;">
+              <span>Départ actif : <strong>(${this._linkAnchor.wq}, ${this._linkAnchor.wr})</strong></span>
+              <button type="button" class="wma-btn" data-action="clearLinkAnchor" style="padding:2px 6px;font-size:10px;">Terminer</button>
+            </div>
+          ` : ""}
         </div>
       `;
     } else if (this.mode === "poi") {
@@ -414,6 +502,7 @@ export class WestMarchesBrushApp extends ApplicationV2 {
     for (const tb of el.querySelectorAll("[data-mode]")) {
       tb.addEventListener("click", () => {
         this.mode = tb.dataset.mode;
+        if (this.mode !== "link") this._clearLinkAnchor();
         this.render({ force: true });
       });
     }
@@ -439,6 +528,7 @@ export class WestMarchesBrushApp extends ApplicationV2 {
     for (const lk of el.querySelectorAll("[data-link-kind]")) {
       lk.addEventListener("click", () => {
         this.linkKind = lk.dataset.linkKind;
+        this._clearLinkAnchor();
         this.render({ force: true });
       });
     }
@@ -446,9 +536,15 @@ export class WestMarchesBrushApp extends ApplicationV2 {
     for (const la of el.querySelectorAll("[data-link-action]")) {
       la.addEventListener("click", () => {
         this.linkAction = la.dataset.linkAction;
+        this._clearLinkAnchor();
         this.render({ force: true });
       });
     }
+
+    el.querySelector('[data-action="clearLinkAnchor"]')?.addEventListener("click", () => {
+      this._clearLinkAnchor();
+      this.render({ force: true });
+    });
 
     for (const p of el.querySelectorAll("[data-poi]")) {
       p.addEventListener("click", () => {

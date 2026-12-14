@@ -430,7 +430,8 @@ export function sanitizeCellNetworks(cells, { pruneHalfEdges = true } = {}) {
     }
 
     const edgeCount = edgeDoubleCount / 2;
-    if (!touchesWaterOrSwamp) {
+    const hasLockedCell = component.some((c) => c.locked);
+    if (!touchesWaterOrSwamp && !hasLockedCell) {
       if (edgeCount < 3) {
         for (const c of component) c.rivers = [];
       } else {

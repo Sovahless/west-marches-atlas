@@ -337,3 +337,39 @@ export function pixelToOffsetOddR(x, y, size = DEFAULT_HEX_SIZE) {
 export function oppositeDir(dirIdx) {
   return (dirIdx + 3) % 6;
 }
+
+/**
+ * Trace an adjacent-step hex line between (q0, r0) and (q1, r1) in axial coordinates.
+ * Every consecutive pair in the returned array is guaranteed to have hexDistance === 1.
+ */
+export function traceHexLine(q0, r0, q1, r1) {
+  const n = hexDistance(q0, r0, q1, r1);
+  if (n === 0) return [{ wq: q0, wr: r0 }];
+
+  const s0 = -q0 - r0;
+  const s1 = -q1 - r1;
+  const out = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    // Tiny tie-break nudge avoids alternating ambiguity on hex edges
+    const q = q0 + (q1 - q0) * t + 1e-6;
+    const r = r0 + (r1 - r0) * t + 1e-6;
+    const s = s0 + (s1 - s0) * t - 2e-6;
+
+    let iq = Math.round(q);
+    let ir = Math.round(r);
+    let is = Math.round(s);
+    const dq = Math.abs(iq - q);
+    const dr = Math.abs(ir - r);
+    const ds = Math.abs(is - s);
+    if (dq > dr && dq > ds) iq = -ir - is;
+    else if (dr > ds) ir = -iq - is;
+    else is = -iq - ir;
+
+    const prev = out[out.length - 1];
+    if (!prev || prev.wq !== iq || prev.wr !== ir) {
+      out.push({ wq: iq | 0, wr: ir | 0 });
+    }
+  }
+  return out;
+}

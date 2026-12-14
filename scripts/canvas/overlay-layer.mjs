@@ -40,12 +40,15 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
     this.labelsContainer = null;
     this.highlightGraphics = null;
 
-    this._activeTool = null; // { mode, onHexDown, onHexClick, onHexDrag, onHexUp, onHover }
+    this._activeTool = null; // { capturePointer, onHexDown, onHexClick, onHexDrag, onHexUp, onHover }
     this._onQuickInspect = null;
     this._isDragging = false;
     this._lastHoverKey = null;
+    this._lastDragHexKey = null;
     this._selectedKey = null;
-    this._boundPointerHandlers = null;
+    this._linkAnchorKey = null;
+    this._previewedHexKeys = new Set();
+    this._previewedEdgeKeys = new Set();
     this._domViewHandlers = null;
     this._clickStart = null;
   }
@@ -86,13 +89,10 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
   setToolHandler(handler) {
     this._activeTool = handler;
     this._isDragging = false;
-    if (handler?.capturePointer) {
-      this.eventMode = "static";
-      this.hitArea = { contains: () => true };
-    } else {
-      this.eventMode = "passive";
-      this.hitArea = null;
-    }
+    this._lastDragHexKey = null;
+    // Pointer interception is handled via capture-phase DOM listeners on canvas.app.view
+    this.eventMode = "passive";
+    this.hitArea = null;
   }
 
   setSelectedHex(key) {
@@ -100,23 +100,60 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
     this._drawHighlight();
   }
 
+  setLinkAnchorHex(key) {
+    this._linkAnchorKey = key;
+    this._drawHighlight();
+  }
+
   clearPreview() {
     this.previewGraphics?.clear();
+    this._previewedHexKeys.clear();
+    this._previewedEdgeKeys.clear();
   }
 
   /**
-   * Draw instant 60 FPS visual preview for a hex modified during a brush drag.
+   * Draw instant 60 FPS visual preview for a hex modified during a brush drag (deduplicated per stroke).
    */
-  drawHexPreview(wq, wr, colorHex = 0xfacc15, alpha = 0.42) {
+  drawHexPreview(wq, wr, colorHex = 0xfacc15, alpha = 0.34) {
     const world = canvas?.scene?.getFlag(MODULE_ID, "world");
     if (!world || !this.previewGraphics) return;
+    const key = cellKey(wq, wr);
+    if (this._previewedHexKeys.has(key)) return;
+    this._previewedHexKeys.add(key);
+
     const off = worldAxialToOffset(wq, wr, world.hubOffset);
     const center = hexCenterPixel(off.i, off.j, world.hexSize);
     const verts = hexVertices(center.x, center.y, world.hexSize);
-    this.previewGraphics.lineStyle(3, colorHex, 0.9);
+    this.previewGraphics.lineStyle(2.5, colorHex, 0.9);
     this.previewGraphics.beginFill(colorHex, alpha);
     this.previewGraphics.drawPolygon(verts.flatMap((v) => [v.x, v.y]));
     this.previewGraphics.endFill();
+  }
+
+  /**
+   * Draw instant 60 FPS live river/road edge preview between two adjacent cells (deduplicated per stroke).
+   */
+  drawLinkPreview(cellA, cellB, dirIdx, { isRiver = false, isErase = false } = {}) {
+    const world = canvas?.scene?.getFlag(MODULE_ID, "world");
+    if (!world || !this.previewGraphics || !cellA || !cellB) return;
+    const kA = cellKey(cellA.wq, cellA.wr);
+    const kB = cellKey(cellB.wq, cellB.wr);
+    const edgeId = `${kA < kB ? `${kA}|${kB}` : `${kB}|${kA}`}:${isRiver ? "r" : "d"}:${isErase ? "e" : "a"}`;
+    if (this._previewedEdgeKeys.has(edgeId)) return;
+    this._previewedEdgeKeys.add(edgeId);
+
+    const offA = worldAxialToOffset(cellA.wq, cellA.wr, world.hubOffset);
+    const offB = worldAxialToOffset(cellB.wq, cellB.wr, world.hubOffset);
+    const cA = hexCenterPixel(offA.i, offA.j, world.hexSize);
+    const cB = hexCenterPixel(offB.i, offB.j, world.hexSize);
+    const mid = hexEdgeMidpoint(cA.x, cA.y, world.hexSize, dirIdx);
+
+    const color = isErase ? 0xef4444 : (isRiver ? 0x38bdf8 : 0xfbbf24);
+    const width = isRiver ? 9 : 6;
+    this.previewGraphics.lineStyle({ width, color, alpha: 0.92, cap: PIXI.LINE_CAP.ROUND, join: PIXI.LINE_JOIN.ROUND });
+    this.previewGraphics.moveTo(cA.x, cA.y);
+    this.previewGraphics.lineTo(mid.x, mid.y);
+    this.previewGraphics.lineTo(cB.x, cB.y);
   }
 
   refreshOverlay() {
@@ -258,6 +295,7 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
 
     if (this._lastHoverKey) drawHexRing(this._lastHoverKey, 0xfef08a, 3, 0.7);
     if (this._selectedKey) drawHexRing(this._selectedKey, 0xf59e0b, 5, 0.95);
+    if (this._linkAnchorKey) drawHexRing(this._linkAnchorKey, 0x38bdf8, 5, 0.95);
   }
 
   _clientToHex(clientX, clientY) {
@@ -303,110 +341,115 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
 
   _bindStageEvents() {
     this._unbindStageEvents();
-    if (!canvas?.stage) return;
+    const view = canvas?.app?.view;
+    if (!view) return;
 
-    const onDown = (ev) => {
-      if (!this._activeTool?.capturePointer || ev.button !== 0) return;
-      ev.stopPropagation();
-      const info = this._pointerEventToHex(ev);
-      if (!info) return;
-      this._isDragging = true;
-      this._activeTool.onHexDown?.(info, ev);
+    const onDomDown = (ev) => {
+      if (ev.button !== 0 || ev.target !== view) return;
+      if (!this.isOverworldActive()) return;
+
+      // Global GM Alt+Click shortcut works regardless of active tool
+      if (ev.altKey && game.user?.isGM && this._onQuickInspect) {
+        this._clickStart = { x: ev.clientX, y: ev.clientY, altKey: true };
+        return;
+      }
+
+      if (!this._activeTool) return;
+
+      if (this._activeTool.capturePointer) {
+        ev.stopPropagation();
+        ev.preventDefault();
+        try {
+          view.setPointerCapture?.(ev.pointerId);
+        } catch {}
+        const info = this._clientToHex(ev.clientX, ev.clientY);
+        if (!info) return;
+        this._isDragging = true;
+        this._lastDragHexKey = info.key;
+        this._activeTool.onHexDown?.(info, ev);
+      } else {
+        this._clickStart = { x: ev.clientX, y: ev.clientY, altKey: false };
+      }
     };
 
-    const onMove = (ev) => {
-      if (!this._activeTool?.capturePointer) return;
-      if (this._isDragging) ev.stopPropagation();
-      const info = this._pointerEventToHex(ev);
+    const onDomMove = (ev) => {
+      if (!this.isOverworldActive()) return;
+      const draggingCaptured = this._isDragging && this._activeTool?.capturePointer;
+      if (!draggingCaptured && ev.target !== view) return;
+
+      const info = this._clientToHex(ev.clientX, ev.clientY);
       const nextKey = info?.key ?? null;
-      if (nextKey !== this._lastHoverKey) {
+
+      if (this._activeTool && nextKey !== this._lastHoverKey) {
         this._lastHoverKey = nextKey;
         this._drawHighlight();
         this._activeTool.onHover?.(info, ev);
       }
-      if (this._isDragging && info) {
-        this._activeTool.onHexDrag?.(info, ev);
+
+      if (draggingCaptured) {
+        ev.stopPropagation();
+        if (info && info.key !== this._lastDragHexKey) {
+          this._lastDragHexKey = info.key;
+          this._activeTool.onHexDrag?.(info, ev);
+        }
       }
     };
 
-    const onUp = (ev) => {
-      if (!this._isDragging || !this._activeTool?.capturePointer) return;
-      ev.stopPropagation();
+    const finishCapturedStroke = (ev) => {
+      if (ev?.pointerId !== undefined) {
+        try {
+          if (view.hasPointerCapture?.(ev.pointerId)) view.releasePointerCapture(ev.pointerId);
+        } catch {}
+      }
+      if (!this._isDragging) return;
       this._isDragging = false;
+      this._lastDragHexKey = null;
       this._activeTool?.onHexUp?.(ev);
     };
 
-    this.on("pointerdown", onDown);
-    canvas.stage.on("pointerdown", onDown);
-    canvas.stage.on("pointermove", onMove);
-    canvas.stage.on("pointerup", onUp);
-    canvas.stage.on("pointerupoutside", onUp);
-    this._boundPointerHandlers = { onDown, onMove, onUp };
+    const onDomUp = (ev) => {
+      if (this._isDragging && this._activeTool?.capturePointer) {
+        ev.stopPropagation();
+        finishCapturedStroke(ev);
+        return;
+      }
 
-    // Native DOM click/hover listeners on the canvas element for non-capturing Inspecter & Alt+Click shortcut
-    // (immune to TokenLayer / NoteLayer MouseInteractionManager swallowing PIXI clicks)
-    const view = canvas.app?.view;
-    if (view) {
-      const onDomDown = (ev) => {
-        if (ev.button !== 0 || ev.target !== view) return;
-        if (!this.isOverworldActive()) return;
-        this._clickStart = { x: ev.clientX, y: ev.clientY, altKey: ev.altKey };
-      };
-      const onDomMove = (ev) => {
-        if (this._activeTool?.capturePointer || !this._activeTool) return;
-        if (ev.target !== view) return;
-        const info = this._clientToHex(ev.clientX, ev.clientY);
-        const nextKey = info?.key ?? null;
-        if (nextKey !== this._lastHoverKey) {
-          this._lastHoverKey = nextKey;
-          this._drawHighlight();
-          this._activeTool.onHover?.(info, ev);
-        }
-      };
-      const onDomUp = (ev) => {
-        if (ev.button !== 0 || !this._clickStart) return;
-        const start = this._clickStart;
-        this._clickStart = null;
-        if (ev.target !== view) return;
-        if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) >= 7) return;
-        const info = this._clientToHex(ev.clientX, ev.clientY);
-        if (!info) return;
+      if (ev.button !== 0 || !this._clickStart) return;
+      const start = this._clickStart;
+      this._clickStart = null;
+      if (ev.target !== view) return;
+      if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) >= 7) return;
 
-        if ((ev.altKey || start.altKey) && game.user?.isGM && this._onQuickInspect) {
-          this._onQuickInspect(info, ev);
-          return;
-        }
-        if (this._activeTool && !this._activeTool.capturePointer) {
-          this._activeTool.onHexClick?.(info, ev);
-        }
-      };
+      const info = this._clientToHex(ev.clientX, ev.clientY);
+      if (!info) return;
 
-      view.addEventListener("pointerdown", onDomDown);
-      view.addEventListener("pointermove", onDomMove);
-      view.addEventListener("pointerup", onDomUp);
-      this._domViewHandlers = { view, onDomDown, onDomMove, onDomUp };
-    }
+      if ((ev.altKey || start.altKey) && game.user?.isGM && this._onQuickInspect) {
+        this._onQuickInspect(info, ev);
+        return;
+      }
+      if (this._activeTool && !this._activeTool.capturePointer) {
+        this._activeTool.onHexClick?.(info, ev);
+      }
+    };
+
+    view.addEventListener("pointerdown", onDomDown, { capture: true });
+    window.addEventListener("pointermove", onDomMove);
+    window.addEventListener("pointerup", onDomUp, { capture: true });
+    window.addEventListener("pointercancel", finishCapturedStroke);
+    this._domViewHandlers = { view, onDomDown, onDomMove, onDomUp, finishCapturedStroke };
   }
 
   _unbindStageEvents() {
-    if (this._boundPointerHandlers) {
-      const { onDown, onMove, onUp } = this._boundPointerHandlers;
-      this.off("pointerdown", onDown);
-      if (canvas?.stage) {
-        canvas.stage.off("pointerdown", onDown);
-        canvas.stage.off("pointermove", onMove);
-        canvas.stage.off("pointerup", onUp);
-        canvas.stage.off("pointerupoutside", onUp);
-      }
-      this._boundPointerHandlers = null;
-    }
     if (this._domViewHandlers) {
-      const { view, onDomDown, onDomMove, onDomUp } = this._domViewHandlers;
-      view.removeEventListener("pointerdown", onDomDown);
-      view.removeEventListener("pointermove", onDomMove);
-      view.removeEventListener("pointerup", onDomUp);
+      const { view, onDomDown, onDomMove, onDomUp, finishCapturedStroke } = this._domViewHandlers;
+      view.removeEventListener("pointerdown", onDomDown, { capture: true });
+      window.removeEventListener("pointermove", onDomMove);
+      window.removeEventListener("pointerup", onDomUp, { capture: true });
+      window.removeEventListener("pointercancel", finishCapturedStroke);
       this._domViewHandlers = null;
     }
+    this._isDragging = false;
+    this._lastDragHexKey = null;
     this._clickStart = null;
   }
 }
