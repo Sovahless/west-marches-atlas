@@ -106,9 +106,13 @@ export function assignPoisToCells(cells, seedInt, poiDensity = 1.0, targetKeys =
     const tooClose = existingPoiCoords.some((p) => hexDistance(cell.wq, cell.wr, p.wq, p.wr) < 2);
     if (tooClose) continue;
 
-    const eligible = Object.values(POIS).filter(
-      (p) => p.id !== "hub_bastion" && p.biomes.includes(cell.biome) && dist >= p.minDist && dist <= p.maxDist
-    );
+    const eligible = Object.values(POIS).filter((p) => {
+      if (p.id === "hub_bastion") return false;
+      if (!p.biomes.includes(cell.biome) || dist < p.minDist || dist > p.maxDist) return false;
+      if (p.id === "village" && dist > 6 && hashCoords(seedInt, cell.wq, cell.wr, 557) >= 0.32) return false;
+      if (p.id === "watchtower" && dist > 8 && hashCoords(seedInt, cell.wq, cell.wr, 563) >= 0.55) return false;
+      return true;
+    });
     if (!eligible.length) continue;
 
     const pickIdx = Math.floor(hashCoords(seedInt, cell.wq, cell.wr, 719) * eligible.length);

@@ -201,6 +201,7 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
         sprite.width = hexW * 0.98;
         sprite.height = hexH * 0.98;
         sprite.alpha = 0.58;
+        sprite.cullable = true;
         this.xrayContainer.addChild(sprite);
 
         // Draw hidden rivers & roads with matching organic curves & dark cartographic outline
@@ -248,6 +249,7 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
             pSprite.width = hexSize * 0.40;
             pSprite.height = hexSize * 0.40;
             pSprite.alpha = 0.78;
+            pSprite.cullable = true;
             this.xrayContainer.addChild(pSprite);
           }
         }
@@ -272,12 +274,14 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
           txt.anchor.set(0.5, 0.5);
           txt.position.set(center.x, center.y - hexH * 0.36);
           txt.alpha = 0.85;
+          txt.cullable = true;
           this.labelsContainer.addChild(txt);
         }
         if (game.user?.isGM && cell.locked) {
           const lockTxt = new PIXI.Text("🔒", { fontSize: 13 });
           lockTxt.anchor.set(0.5, 0.5);
           lockTxt.position.set(center.x + hexW * 0.28, center.y - hexH * 0.24);
+          lockTxt.cullable = true;
           this.labelsContainer.addChild(lockTxt);
         }
       }

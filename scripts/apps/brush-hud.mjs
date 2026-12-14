@@ -13,6 +13,7 @@ import {
   cellKey,
   hexCenterPixel,
   hexDistance,
+  offsetToWorldAxial,
   oppositeDir,
   traceHexLine,
   worldAxialToOffset
@@ -80,6 +81,31 @@ export class WestMarchesBrushApp extends ApplicationV2 {
   _clearLinkAnchor() {
     this._linkAnchor = null;
     canvas?.westMarchesAtlas?.setLinkAnchorHex(null);
+  }
+
+  _resolveActiveCell(scene, cells) {
+    if (!cells) return null;
+    if (cells[this.selectedKey]) return cells[this.selectedKey];
+    if (cells["0,0"]) {
+      this.selectedKey = "0,0";
+      return cells["0,0"];
+    }
+    const world = scene?.getFlag(MODULE_ID, "world");
+    if (world?.hubOffset) {
+      const centerAx = offsetToWorldAxial(
+        Math.floor((world.rows || 19) / 2) + 1,
+        Math.floor((world.cols || 25) / 2) + 1,
+        world.hubOffset
+      );
+      const cKey = cellKey(centerAx.wq, centerAx.wr);
+      if (cells[cKey]) {
+        this.selectedKey = cKey;
+        return cells[cKey];
+      }
+    }
+    const first = Object.values(cells)[0] ?? null;
+    if (first) this.selectedKey = cellKey(first.wq, first.wr);
+    return first;
   }
 
   async inspectHexKey(key, { pan = false } = {}) {
@@ -310,7 +336,7 @@ export class WestMarchesBrushApp extends ApplicationV2 {
     const scene = canvas?.scene;
     const isOverworld = Boolean(scene?.getFlag(MODULE_ID, "isOverworld"));
     const cells = isOverworld ? scene.getFlag(MODULE_ID, "cells") : null;
-    const cell = cells?.[this.selectedKey] ?? cells?.["0,0"] ?? null;
+    const cell = isOverworld ? this._resolveActiveCell(scene, cells) : null;
 
     const wrap = document.createElement("div");
     if (!isOverworld || !cell) {
@@ -634,7 +660,8 @@ export class WestMarchesBrushApp extends ApplicationV2 {
         world: scene.getFlag(MODULE_ID, "world"),
         cells: scene.getFlag(MODULE_ID, "cells")
       };
-      const cur = oldState.cells[this.selectedKey] ?? oldState.cells["0,0"];
+      const cur = this._resolveActiveCell(scene, oldState.cells);
+      if (!cur) return;
       const { state, regeneratedKeys } = regenerateLocalZone(oldState, cur.wq, cur.wr, 2, Date.now());
       await bakeOverworldBackground(scene, { stateOverride: state });
       const savedBySync = await syncWorldJournalsAndNotes(scene, state);

@@ -312,4 +312,93 @@
     padding: 4px 2px;
     font-size: 10px;
   }
+
+  .wma-studio .window-content {
+    max-height: 84vh;
+    overflow-y: auto;
+  }
+
+  .wma-region-compass {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    margin-top: 6px;
+  }
+
+  .wma-region-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 7px 5px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(0, 0, 0, 0.34);
+    color: #e5e7eb;
+    font-size: 11px;
+    text-align: center;
+    transition: background 140ms ease, border-color 140ms ease, transform 120ms ease;
+  }
+
+  button.wma-region-cell {
+    cursor: pointer;
+  }
+
+  button.wma-region-cell:hover {
+    transform: translateY(-1px);
+  }
+
+  .wma-region-cell.is-current {
+    border-color: #facc15;
+    background: rgba(217, 119, 6, 0.28);
+    color: #fef3c7;
+  }
+
+  .wma-region-cell.is-existing {
+    border-color: rgba(74, 222, 128, 0.55);
+    background: rgba(22, 101, 52, 0.25);
+    color: #dcfce7;
+  }
+
+  .wma-region-cell.is-existing:hover {
+    background: rgba(22, 101, 52, 0.42);
+    border-color: #4ade80;
+  }
+
+  .wma-region-cell.is-unexplored {
+    border-style: dashed;
+    border-color: rgba(212, 175, 55, 0.45);
+    background: rgba(212, 175, 55, 0.08);
+    color: #fde68a;
+  }
+
+  .wma-region-cell.is-unexplored:hover {
+    background: rgba(212, 175, 55, 0.2);
+    border-color: #fbbf24;
+  }
+
+  .wma-rc-title {
+    font-weight: 700;
+    font-size: 11px;
+  }
+
+  .wma-rc-coord {
+    font-family: monospace;
+    font-size: 10px;
+    opacity: 0.9;
+  }
+
+  .wma-rc-sub {
+    font-size: 9.5px;
+    opacity: 0.72;
+  }
+
+  .wma-details summary {
+    list-style: none;
+  }
+
+  .wma-details[open] summary {
+    margin-bottom: 8px;
+  }
 }

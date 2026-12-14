@@ -163,7 +163,7 @@ export const POIS = {
     icon: `${ASSET_ROOT}/pois/village.webp`,
     biomes: ["plains", "hills", "coast", "forest"],
     minDist: 2,
-    maxDist: 6
+    maxDist: 99
   },
   camp: {
     id: "camp",
@@ -179,7 +179,7 @@ export const POIS = {
     icon: `${ASSET_ROOT}/pois/watchtower.webp`,
     biomes: ["hills", "mountains", "plains", "taiga"],
     minDist: 2,
-    maxDist: 8
+    maxDist: 99
   },
   ruins: {
     id: "ruins",

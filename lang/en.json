@@ -70,7 +70,9 @@
       "ExpandWest": "West (+6)",
       "ExpandEast": "East (+6)",
       "ExpandAll": "All Around (+6)",
-      "NoOverworldActive": "Open or generate a West Marches Overworld scene to enable chunk expansion."
+      "NoOverworldActive": "Open or generate a West Marches Overworld scene to enable chunk expansion.",
+      "MultiRegionTitle": "Multi-Region Atlas (Long Campaign)",
+      "TransferParty": "Transfer Party Token & Activate for Players"
     },
     "Brush": {
       "Title": "West Marches GM Editor & Inspector",

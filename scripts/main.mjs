@@ -21,7 +21,19 @@ import {
 import { generateHexBattlemap } from "./generator/battlemap-gen.mjs";
 import { bakeOverworldBackground } from "./generator/overworld-baker.mjs";
 import { syncWorldJournalsAndNotes } from "./generator/poi-gen.mjs";
+import {
+  detectBorderDirections,
+  ensureOrOpenNeighborRegion,
+  formatRegionCoord,
+  getAtlasMeta,
+  listAtlasRegions,
+  revealHexAndNotify,
+  syncRegionBorderNotes,
+  transferPartyToRegion
+} from "./generator/region-manager.mjs";
 import { expandWorldData, generateWorldData, sanitizeCellNetworks } from "./generator/world-gen.mjs";
+
+const _borderPromptCooldown = new Map();
 
 function isResponsibleGM() {
   if (!game?.user?.isGM) return false;
@@ -33,61 +45,6 @@ function toggleApp(AppClass, appId) {
   const existing = foundry.applications.instances.get(appId);
   if (existing) existing.close();
   else new AppClass().render({ force: true });
-}
-
-async function revealHexAndNotify(scene, wq, wr, includeNeighbors = false) {
-  const world = scene.getFlag(MODULE_ID, "world");
-  const cells = foundry.utils.deepClone(scene.getFlag(MODULE_ID, "cells"));
-  if (!world || !cells) return false;
-
-  const toReveal = [cellKey(wq, wr)];
-  if (includeNeighbors) {
-    for (const d of HEX_DIRS) toReveal.push(cellKey(wq + d.dq, wr + d.dr));
-  }
-
-  const newlyRevealed = [];
-  for (const key of toReveal) {
-    const c = cells[key];
-    if (c && !c.explored) {
-      c.explored = true;
-      newlyRevealed.push(c);
-    }
-  }
-  if (!newlyRevealed.length) return false;
-
-  await bakeOverworldBackground(scene, { stateOverride: { world, cells } });
-  const savedBySync = await syncWorldJournalsAndNotes(scene, { world, cells });
-  if (!savedBySync) {
-    await scene.setFlag(MODULE_ID, "cells", cells);
-  }
-  canvas?.westMarchesAtlas?.refreshOverlay();
-
-  for (const c of newlyRevealed) {
-    const bDef = BIOMES[c.biome] || BIOMES.plains;
-    const pDef = c.poi ? (POIS[c.poi.type] || POIS.ruins) : null;
-    await ChatMessage.create({
-      speaker: { alias: "Atlas West Marches" },
-      content: `
-        <div class="wma-chat-card">
-          <div class="wma-chat-header">
-            <span class="wma-chat-title"><i class="fa-solid fa-compass"></i> Territoire Découvert</span>
-            <span class="wma-pill is-gold">(${c.wq}, ${c.wr})</span>
-          </div>
-          <p>L'expédition pénètre dans un nouveau secteur : <strong>${foundry.utils.escapeHTML(bDef.label)}</strong>.</p>
-          ${c.poi ? `<p><strong>Lieu découvert :</strong> ${foundry.utils.escapeHTML(c.poi.name)} <em>(${foundry.utils.escapeHTML(pDef?.label || "")})</em></p>` : ""}
-          ${c.poi?.journalId ? `
-            <div class="wma-chat-actions">
-              <button type="button" class="wma-btn wma-chat-open-journal" data-journal-id="${foundry.utils.escapeHTML(c.poi.journalId)}">
-                <i class="fa-solid fa-book-open"></i> Ouvrir le Journal
-              </button>
-            </div>
-          ` : ""}
-        </div>
-      `
-    });
-  }
-
-  return true;
 }
 
 Hooks.once("init", () => {
@@ -248,6 +205,52 @@ async function handlePartyTokenReveal(tokenDoc, changes = {}, options = {}) {
   const { wq, wr } = offsetToWorldAxial(off.i, off.j, world.hubOffset);
   const includeNeighbors = Boolean(game.settings.get(MODULE_ID, "revealNeighbors"));
   await revealHexAndNotify(scene, wq, wr, includeNeighbors);
+
+  const borders = detectBorderDirections(world, off);
+  if (borders.length) {
+    const meta = getAtlasMeta(scene);
+    const regions = meta ? listAtlasRegions(meta.atlasId) : new Map();
+    const now = Date.now();
+    const dueBorders = borders.filter((b) => {
+      const ck = `${scene.id}:${b.key}`;
+      const last = _borderPromptCooldown.get(ck) ?? 0;
+      if (now - last < 12000) return false;
+      _borderPromptCooldown.set(ck, now);
+      return true;
+    });
+
+    if (dueBorders.length && meta) {
+      const buttonsHtml = dueBorders
+        .map((b) => {
+          const tx = meta.regionX + b.drx;
+          const ty = meta.regionY + b.dry;
+          const existing = regions.get(`${tx},${ty}`);
+          const label = existing
+            ? `${b.arrow} Traverser vers ${foundry.utils.escapeHTML(existing.scene.name)}`
+            : `${b.arrow} Générer &amp; Traverser : ${b.label} ${formatRegionCoord(tx, ty)}`;
+          return `<button type="button" class="wma-btn wma-chat-region-travel" data-source-scene-id="${foundry.utils.escapeHTML(scene.id)}" data-token-id="${foundry.utils.escapeHTML(tokenDoc.id)}" data-drx="${b.drx}" data-dry="${b.dry}">${label}</button>`;
+        })
+        .join("");
+
+      const gmIds = ChatMessage.getWhisperRecipients?.("GM")?.map((u) => u.id) ?? [];
+      await ChatMessage.create({
+        speaker: { alias: "Atlas West Marches" },
+        whisper: gmIds,
+        content: `
+          <div class="wma-chat-card">
+            <div class="wma-chat-header">
+              <span class="wma-chat-title"><i class="fa-solid fa-route"></i> Frontière de Région Atteinte</span>
+              <span class="wma-pill is-gold">${foundry.utils.escapeHTML(formatRegionCoord(meta.regionX, meta.regionY))}</span>
+            </div>
+            <p>Le pion <strong>${foundry.utils.escapeHTML(tokenDoc.name)}</strong> atteint la bordure de cette région. Souhaitez-vous poursuivre vers la région voisine sur la même Seed ?</p>
+            <div class="wma-chat-actions" style="flex-direction:column;">
+              ${buttonsHtml}
+            </div>
+          </div>
+        `
+      });
+    }
+  }
 }
 
 Hooks.once("ready", async () => {
@@ -267,6 +270,10 @@ Hooks.once("ready", async () => {
       bakeOverworldBackground,
       generateHexBattlemap,
       syncWorldJournalsAndNotes,
+      ensureOrOpenNeighborRegion,
+      transferPartyToRegion,
+      listAtlasRegions,
+      syncRegionBorderNotes,
       openStudio: () => toggleApp(WestMarchesStudioApp, "west-marches-studio"),
       openBrushHud: () => toggleApp(WestMarchesBrushApp, "west-marches-brush-hud")
     };
@@ -277,8 +284,9 @@ Hooks.once("ready", async () => {
   });
 });
 
-// Wire Alt + Left-Click quick-inspect shortcut on Overworld scenes
+// Wire Alt + Left-Click quick-inspect shortcut on Overworld scenes & refresh open Studio HUD
 Hooks.on("canvasReady", () => {
+  foundry.applications.instances.get("west-marches-studio")?.render({ force: true });
   canvas?.westMarchesAtlas?.setQuickInspectHandler((info) => {
     if (!info || !game.user?.isGM) return;
     let app = foundry.applications.instances.get("west-marches-brush-hud");
@@ -379,7 +387,37 @@ Hooks.on("updateScene", (scene, changes) => {
   }
 });
 
-// Bind Discovery Chat Card journal buttons (Foundry v14 renderChatMessageHTML)
+// Handle double-click on Multi-Region Border Portal Notes
+Hooks.on("activateNote", (note) => {
+  const pFlags = note?.document?.flags?.[MODULE_ID];
+  if (pFlags?.kind !== "regionPortal") return;
+  if (!game.user?.isGM) return true;
+
+  const sourceScene = note.document.parent;
+  const targetCoord = formatRegionCoord(pFlags.targetRx ?? 0, pFlags.targetRy ?? 0);
+  foundry.applications.api.DialogV2.wait({
+    window: { title: "Portail de Région West Marches" },
+    content: `<p>Basculer vers la région voisine <strong>${foundry.utils.escapeHTML(note.document.text || targetCoord)}</strong> ?</p>`,
+    buttons: [
+      {
+        action: "transfer",
+        label: "Transférer le Groupe & Activer",
+        icon: "fa-solid fa-people-group",
+        default: true,
+        callback: () => transferPartyToRegion(sourceScene, pFlags.drx, pFlags.dry, { activateForPlayers: true })
+      },
+      {
+        action: "view",
+        label: "Voir la Région (MJ seul)",
+        icon: "fa-solid fa-eye",
+        callback: () => ensureOrOpenNeighborRegion(sourceScene, pFlags.drx, pFlags.dry, { viewScene: true })
+      }
+    ]
+  });
+  return false;
+});
+
+// Bind Discovery Chat Card journal buttons & Frontier region travel buttons (Foundry v14 renderChatMessageHTML)
 Hooks.on("renderChatMessageHTML", (_message, html) => {
   const root = html instanceof HTMLElement ? html : html?.[0];
   if (!root) return;
@@ -389,6 +427,27 @@ Hooks.on("renderChatMessageHTML", (_message, html) => {
     btn.addEventListener("click", () => {
       const j = game.journal?.get(btn.dataset.journalId);
       if (j) j.sheet.render({ force: true });
+    });
+  }
+  for (const btn of root.querySelectorAll(".wma-chat-region-travel")) {
+    if (btn.dataset.wmaBound) continue;
+    btn.dataset.wmaBound = "1";
+    btn.addEventListener("click", async () => {
+      if (!game.user?.isGM) return;
+      const srcScene = game.scenes?.get(btn.dataset.sourceSceneId);
+      if (!srcScene) {
+        ui.notifications?.warn("Scène source introuvable.");
+        return;
+      }
+      btn.disabled = true;
+      try {
+        await transferPartyToRegion(srcScene, Number(btn.dataset.drx), Number(btn.dataset.dry), {
+          tokenId: btn.dataset.tokenId || null,
+          activateForPlayers: true
+        });
+      } finally {
+        btn.disabled = false;
+      }
     });
   }
 });

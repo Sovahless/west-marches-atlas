@@ -70,7 +70,9 @@
       "ExpandWest": "Ouest (+6)",
       "ExpandEast": "Est (+6)",
       "ExpandAll": "Tout Autour (+6)",
-      "NoOverworldActive": "Ouvrez ou générez une scène West Marches pour débloquer l'extension de chunks."
+      "NoOverworldActive": "Ouvrez ou générez une scène West Marches pour débloquer l'extension de chunks.",
+      "MultiRegionTitle": "Atlas Multi-Régions (Campagne Longue Durée)",
+      "TransferParty": "Transférer le Pion Groupe & Activer pour les joueurs"
     },
     "Brush": {
       "Title": "Éditeur & Inspecteur West Marches",

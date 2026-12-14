@@ -5,6 +5,15 @@
 import { DEFAULT_HEX_SIZE, MODULE_ID, computeOverworldDimensions, hexCenterPixel, worldAxialToOffset } from "../constants.mjs";
 import { bakeOverworldBackground } from "../generator/overworld-baker.mjs";
 import { syncWorldJournalsAndNotes } from "../generator/poi-gen.mjs";
+import {
+  REGION_DIRS,
+  buildRegionSceneName,
+  ensureOrOpenNeighborRegion,
+  formatRegionCoord,
+  getAtlasMeta,
+  listAtlasRegions,
+  transferPartyToRegion
+} from "../generator/region-manager.mjs";
 import { expandWorldData, generateWorldData, reorganizeWorldBiomes } from "../generator/world-gen.mjs";
 import { WestMarchesBrushApp } from "./brush-hud.mjs";
 
@@ -33,25 +42,150 @@ export class WestMarchesStudioApp extends ApplicationV2 {
     window: {
       title: "WMA.Studio.Title",
       icon: "fa-solid fa-compass",
-      resizable: false
+      resizable: true
     },
     position: {
-      width: 450,
+      width: 470,
       height: "auto"
     }
   };
+
+  constructor(options = {}) {
+    super(options);
+    this.transferOnRegionClick = false;
+  }
 
   async _renderHTML() {
     const activeScene = canvas?.scene;
     const isOverworld = Boolean(activeScene?.getFlag(MODULE_ID, "isOverworld"));
     const world = isOverworld ? activeScene.getFlag(MODULE_ID, "world") : null;
+    const meta = isOverworld && world ? getAtlasMeta(activeScene) : null;
+    const regions = meta ? listAtlasRegions(meta.atlasId) : new Map();
+    const hasMultipleRegions = regions.size > 1;
+
+    let multiRegionHtml = "";
+    if (isOverworld && world && meta) {
+      const compassHtml = REGION_DIRS.map((dir) => {
+        if (!dir) {
+          const curCoord = formatRegionCoord(meta.regionX, meta.regionY);
+          return `
+            <div class="wma-region-cell is-current" title="Région actuellement ouverte">
+              <div class="wma-rc-title"><i class="fa-solid fa-location-dot"></i> Actuelle</div>
+              <div class="wma-rc-coord">${curCoord}</div>
+              <div class="wma-rc-sub">${world.cols}×${world.rows}</div>
+            </div>
+          `;
+        }
+        const tx = meta.regionX + dir.drx;
+        const ty = meta.regionY + dir.dry;
+        const tCoord = formatRegionCoord(tx, ty);
+        const existing = regions.get(`${tx},${ty}`);
+        if (existing) {
+          return `
+            <button type="button" class="wma-region-cell is-existing" data-region-dir="${dir.key}" data-drx="${dir.drx}" data-dry="${dir.dry}" title="${foundry.utils.escapeHTML(existing.scene.name)} — Cliquer pour ouvrir ou transférer le groupe">
+              <div class="wma-rc-title">✔ ${dir.arrow} ${dir.short}</div>
+              <div class="wma-rc-coord">${tCoord}</div>
+              <div class="wma-rc-sub">Ouvrir</div>
+            </button>
+          `;
+        }
+        return `
+          <button type="button" class="wma-region-cell is-unexplored" data-region-dir="${dir.key}" data-drx="${dir.drx}" data-dry="${dir.dry}" title="Générer une nouvelle scène connectée ${dir.label} ${tCoord} sur la même Seed">
+            <div class="wma-rc-title">+ ${dir.arrow} ${dir.short}</div>
+            <div class="wma-rc-coord">${tCoord}</div>
+            <div class="wma-rc-sub">Générer</div>
+          </button>
+        `;
+      }).join("");
+
+      const sortedRegions = Array.from(regions.values()).sort(
+        (a, b) => a.meta.regionY - b.meta.regionY || a.meta.regionX - b.meta.regionX
+      );
+      const jumpSelectHtml = sortedRegions.length > 1
+        ? `
+          <div class="wma-field-row" style="margin-top:8px;">
+            <select id="wma-region-jump" style="flex:1;">
+              ${sortedRegions.map(({ scene: rs, meta: rm }) => {
+                const isOrigin = rm.regionX === 0 && rm.regionY === 0;
+                const label = `${formatRegionCoord(rm.regionX, rm.regionY)} ${rs.name}${isOrigin ? " ★ Bastion" : ""}`;
+                return `<option value="${rs.id}" ${rs.id === activeScene.id ? "selected" : ""}>${foundry.utils.escapeHTML(label)}</option>`;
+              }).join("")}
+            </select>
+            <button type="button" class="wma-btn" data-action="jumpRegion" style="flex:0 0 auto;">
+              <i class="fa-solid fa-compass"></i> Aller
+            </button>
+          </div>
+        `
+        : "";
+
+      multiRegionHtml = `
+        <div class="wma-section">
+          <div class="wma-section-title"><i class="fa-solid fa-globe"></i> Atlas Multi-Régions (Campagne Longue Durée)</div>
+          <p class="wma-muted">
+            Atlas : <strong>${foundry.utils.escapeHTML(meta.atlasName)}</strong> &bull;
+            Secteur : <strong>${formatRegionCoord(meta.regionX, meta.regionY)}</strong> &bull;
+            ${regions.size} région(s) (${meta.sectorCols}×${meta.sectorRows}) &bull;
+            Seed <code>${foundry.utils.escapeHTML(world.seed)}</code>
+          </p>
+          <label style="display:flex;align-items:center;gap:6px;font-size:11px;color:#fef3c7;margin:6px 0;cursor:pointer;">
+            <input type="checkbox" id="wma-transfer-party" ${this.transferOnRegionClick ? "checked" : ""}>
+            <span>Transférer le Pion Groupe &amp; Activer pour les joueurs lors du clic</span>
+          </label>
+          <div class="wma-region-compass">
+            ${compassHtml}
+          </div>
+          ${jumpSelectHtml}
+        </div>
+      `;
+    }
+
+    const activeToolsHtml = isOverworld && world ? `
+      <div class="wma-section">
+        <div class="wma-section-title"><i class="fa-solid fa-up-right-and-down-left-from-center"></i> Outils &amp; Extension de la Région Active</div>
+        <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px;">
+          <button type="button" class="wma-btn wma-btn-primary" data-action="openInspector">
+            <i class="fa-solid fa-magnifying-glass-location"></i> Ouvrir l'Inspecteur de Cases &amp; Pinceaux (Battlemaps)
+          </button>
+          <button type="button" class="wma-btn" data-action="reorganizeBiomes" title="Recalcule des régions cohérentes sur les cases non verrouillées en gardant vos POIs et l'exploration">
+            <i class="fa-solid fa-earth-europe"></i> Lisser / Régénérer des Biomes Cohérents (Garder Verrous 🔒)
+          </button>
+        </div>
+        ${hasMultipleRegions ? `
+          <p class="wma-muted" style="color:#fbbf24;">
+            <i class="fa-solid fa-circle-info"></i> L'extension <strong>+6</strong> sur place est verrouillée car cet Atlas possède déjà plusieurs régions connectées (ajoutez plutôt une nouvelle région voisine ci-dessus pour garder une grille sans recouvrement).
+          </p>
+        ` : `
+          <p class="wma-muted">
+            Ajoute +6 rangées/colonnes depuis la même Seed sur cette scène (recommandé jusqu'à ~45×35 hexes ; au-delà, créez une région voisine).
+          </p>
+        `}
+        <div class="wma-expand-grid">
+          <div></div>
+          <button type="button" class="wma-btn" data-expand="north" ${hasMultipleRegions ? "disabled" : ""}><i class="fa-solid fa-arrow-up"></i> Nord (+6)</button>
+          <div></div>
+          <button type="button" class="wma-btn" data-expand="west" ${hasMultipleRegions ? "disabled" : ""}><i class="fa-solid fa-arrow-left"></i> Ouest (+6)</button>
+          <button type="button" class="wma-btn" data-expand="all" ${hasMultipleRegions ? "disabled" : ""}><i class="fa-solid fa-maximize"></i> Tout (+6)</button>
+          <button type="button" class="wma-btn" data-expand="east" ${hasMultipleRegions ? "disabled" : ""}><i class="fa-solid fa-arrow-right"></i> Est (+6)</button>
+          <div></div>
+          <button type="button" class="wma-btn" data-expand="south" ${hasMultipleRegions ? "disabled" : ""}><i class="fa-solid fa-arrow-down"></i> Sud (+6)</button>
+          <div></div>
+        </div>
+      </div>
+    ` : `
+      <div class="wma-section">
+        <div class="wma-section-title"><i class="fa-solid fa-globe"></i> Atlas Multi-Régions</div>
+        <p class="wma-muted">Ouvrez ou générez d'abord une scène West Marches pour débloquer l'Atlas multi-régions et l'extension de chunks.</p>
+      </div>
+    `;
 
     const wrap = document.createElement("div");
     wrap.innerHTML = `
-      <div class="wma-section">
-        <div class="wma-section-title"><i class="fa-solid fa-map"></i> Nouvelle Carte West Marches</div>
+      ${multiRegionHtml}
+      ${activeToolsHtml}
+      <details class="wma-section wma-details" ${isOverworld ? "" : "open"}>
+        <summary class="wma-section-title" style="cursor:pointer;margin-bottom:6px;"><i class="fa-solid fa-map"></i> Nouvelle Carte / Nouvel Atlas West Marches</summary>
         <div class="wma-field">
-          <label for="wma-region-name">Nom de la région</label>
+          <label for="wma-region-name">Nom de la région / Atlas</label>
           <input type="text" id="wma-region-name" value="Les Marches Sauvages">
         </div>
         <div class="wma-field-row">
@@ -76,11 +210,12 @@ export class WestMarchesStudioApp extends ApplicationV2 {
             </select>
           </div>
           <div class="wma-field">
-            <label for="wma-size">Taille initiale</label>
+            <label for="wma-size">Taille de secteur</label>
             <select id="wma-size">
               <option value="19x15">19 × 15 hexes (285)</option>
               <option value="25x19" selected>25 × 19 hexes (475)</option>
               <option value="33x25">33 × 25 hexes (825)</option>
+              <option value="45x35">45 × 35 hexes (1 575 — Grand Secteur)</option>
             </select>
           </div>
         </div>
@@ -109,38 +244,7 @@ export class WestMarchesStudioApp extends ApplicationV2 {
         <button type="button" class="wma-btn wma-btn-primary" data-action="generateWorld">
           <i class="fa-solid fa-wand-magic-sparkles"></i> Générer la Carte West Marches
         </button>
-      </div>
-
-      <div class="wma-section">
-        <div class="wma-section-title"><i class="fa-solid fa-up-right-and-down-left-from-center"></i> Extension Hybride à Seed (Carte Active)</div>
-        ${isOverworld && world ? `
-          <p class="wma-muted">
-            Carte active : <strong>${foundry.utils.escapeHTML(activeScene.name)}</strong> (${world.cols} × ${world.rows} hexes &bull; Seed <code>${foundry.utils.escapeHTML(world.seed)}</code>).<br>
-            Ajoute +6 rangées/colonnes depuis la même Seed sans toucher à vos lieux existants.
-          </p>
-          <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px;">
-            <button type="button" class="wma-btn wma-btn-primary" data-action="openInspector">
-              <i class="fa-solid fa-magnifying-glass-location"></i> Ouvrir l'Inspecteur de Cases &amp; Pinceaux (Battlemaps)
-            </button>
-            <button type="button" class="wma-btn" data-action="reorganizeBiomes" title="Recalcule des régions cohérentes sur les cases non verrouillées en gardant vos POIs et l'exploration">
-              <i class="fa-solid fa-earth-europe"></i> Lisser / Régénérer des Biomes Cohérents (Garder Verrous 🔒)
-            </button>
-          </div>
-          <div class="wma-expand-grid">
-            <div></div>
-            <button type="button" class="wma-btn" data-expand="north"><i class="fa-solid fa-arrow-up"></i> Nord (+6)</button>
-            <div></div>
-            <button type="button" class="wma-btn" data-expand="west"><i class="fa-solid fa-arrow-left"></i> Ouest (+6)</button>
-            <button type="button" class="wma-btn" data-expand="all"><i class="fa-solid fa-maximize"></i> Tout (+6)</button>
-            <button type="button" class="wma-btn" data-expand="east"><i class="fa-solid fa-arrow-right"></i> Est (+6)</button>
-            <div></div>
-            <button type="button" class="wma-btn" data-expand="south"><i class="fa-solid fa-arrow-down"></i> Sud (+6)</button>
-            <div></div>
-          </div>
-        ` : `
-          <p class="wma-muted">Ouvrez ou générez d'abord une scène West Marches pour débloquer l'extension de chunks.</p>
-        `}
-      </div>
+      </details>
     `;
     return wrap;
   }
@@ -152,6 +256,44 @@ export class WestMarchesStudioApp extends ApplicationV2 {
   _onRender(context, options) {
     super._onRender(context, options);
     const el = this.element;
+
+    el.querySelector("#wma-transfer-party")?.addEventListener("change", (ev) => {
+      this.transferOnRegionClick = Boolean(ev.currentTarget.checked);
+    });
+
+    for (const regBtn of el.querySelectorAll("[data-region-dir]")) {
+      regBtn.addEventListener("click", async () => {
+        const scene = canvas?.scene;
+        if (!scene?.getFlag(MODULE_ID, "isOverworld")) return;
+        const drx = Number(regBtn.dataset.drx);
+        const dry = Number(regBtn.dataset.dry);
+        if (!Number.isFinite(drx) || !Number.isFinite(dry)) return;
+
+        regBtn.disabled = true;
+        try {
+          if (this.transferOnRegionClick) {
+            await transferPartyToRegion(scene, drx, dry, { activateForPlayers: true });
+          } else {
+            await ensureOrOpenNeighborRegion(scene, drx, dry, { viewScene: true });
+          }
+          this.render({ force: true });
+        } catch (err) {
+          console.error("West Marches Atlas | Multi-region error:", err);
+          ui.notifications?.error(`Erreur multi-région : ${err.message}`);
+        } finally {
+          regBtn.disabled = false;
+        }
+      });
+    }
+
+    el.querySelector('[data-action="jumpRegion"]')?.addEventListener("click", async () => {
+      const targetId = el.querySelector("#wma-region-jump")?.value;
+      const targetScene = targetId ? game.scenes?.get(targetId) : null;
+      if (!targetScene) return;
+      if (this.transferOnRegionClick) await targetScene.activate();
+      else await targetScene.view();
+      this.render({ force: true });
+    });
 
     el.querySelector('[data-action="rollSeed"]')?.addEventListener("click", () => {
       const inp = el.querySelector("#wma-seed");
@@ -171,13 +313,25 @@ export class WestMarchesStudioApp extends ApplicationV2 {
         const hubName = el.querySelector("#wma-hub-name")?.value?.trim() || "Bastion d'Avant-Garde";
 
         ui.notifications?.info("Génération de l'Atlas West Marches et cuisson de la carte...");
-        const state = generateWorldData({ seed, cols, rows, preset, climateStyle, poiDensity, hubName, hexSize: DEFAULT_HEX_SIZE });
+        const state = generateWorldData({
+          seed,
+          cols,
+          rows,
+          preset,
+          climateStyle,
+          poiDensity,
+          hubName,
+          hexSize: DEFAULT_HEX_SIZE,
+          atlasName: name,
+          regionX: 0,
+          regionY: 0
+        });
         const dims = computeOverworldDimensions(cols, rows, DEFAULT_HEX_SIZE);
         const folder = await ensureOverworldFolder();
 
         const defaultLevelId = Scene.metadata?.defaultLevelId ?? "defaultLevel0000";
         const scene = await Scene.create({
-          name,
+          name: buildRegionSceneName(name, 0, 0),
           folder: folder?.id ?? null,
           navigation: true,
           width: dims.width,

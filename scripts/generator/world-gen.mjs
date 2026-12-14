@@ -82,14 +82,22 @@ export function evaluateWorldTerrain(
 
   // Geography preset shaping (coherent seas instead of inland puddles)
   if (preset === "frontier") {
-    const coastProj = (wx * Math.cos(samplers.oceanAngle) + wy * Math.sin(samplers.oceanAngle)) / 18;
+    const rawProj = (wx * Math.cos(samplers.oceanAngle) + wy * Math.sin(samplers.oceanAngle)) / 18;
+    const coastProj = Math.max(-0.95, Math.min(0.95, rawProj));
     e = e * 0.72 + 0.24 + coastProj * 0.28;
-    if (coastProj > -0.35) e = Math.max(e, 0.37);
+    if (rawProj > -0.35 && dist <= 20) e = Math.max(e, 0.37);
     if (dist <= 3) e = Math.max(e, 0.44);
   } else if (preset === "continent") {
-    const radial = Math.min(1.25, dist / 14);
-    e = e * 0.72 + 0.30 - 0.28 * radial * radial;
-    if (dist <= 4) e = Math.max(e, 0.45);
+    if (dist <= 18) {
+      const radial = Math.min(1.25, dist / 14);
+      e = e * 0.72 + 0.30 - 0.28 * radial * radial;
+      if (dist <= 4) e = Math.max(e, 0.45);
+    } else {
+      const overseas = Math.min(1, (dist - 18) / 14);
+      const homeSea = e * 0.72 + 0.30 - 0.28 * 1.5625;
+      const farContinent = e * 0.82 + 0.08;
+      e = homeSea * (1 - overseas) + farContinent * overseas;
+    }
   } else if (preset === "archipelago") {
     const islandNoise = samplers.elev.fbm(wx * 0.042 + 14.3, wy * 0.042 - 7.1, 2, 2.0, 0.35);
     e = islandNoise * 0.78 + ridgeVal * 0.22 - 0.08;
@@ -392,8 +400,9 @@ export function generateHydrology(cells, seedInt, targetKeys = null) {
 
 /**
  * Enforce strict bidirectional edge symmetry on `roads` & `rivers` and prune dry-land orphan river stubs.
+ * Preserves cross-border seams connected to `externalCells` (adjacent Atlas regions).
  */
-export function sanitizeCellNetworks(cells, { pruneHalfEdges = true } = {}) {
+export function sanitizeCellNetworks(cells, { pruneHalfEdges = true, externalCells = null } = {}) {
   const cleanProp = (prop) => {
     for (const cell of Object.values(cells)) {
       const arr = Array.isArray(cell[prop]) ? cell[prop] : [];
@@ -409,9 +418,12 @@ export function sanitizeCellNetworks(cells, { pruneHalfEdges = true } = {}) {
     for (const cell of Object.values(cells)) {
       cell[prop] = cell[prop].filter((d) => {
         const nKey = cellKey(cell.wq + HEX_DIRS[d].dq, cell.wr + HEX_DIRS[d].dr);
-        const nb = cells[nKey];
-        if (!nb) return false;
         const opp = oppositeDir(d);
+        const nb = cells[nKey];
+        if (!nb) {
+          const extNb = externalCells?.[nKey];
+          return Boolean(extNb && Array.isArray(extNb[prop]) && extNb[prop].includes(opp));
+        }
         if (nb[prop].includes(opp)) return true;
         if (pruneHalfEdges) return false;
         nb[prop].push(opp);
@@ -442,9 +454,16 @@ export function sanitizeCellNetworks(cells, { pruneHalfEdges = true } = {}) {
       for (const d of c.rivers) {
         edgeDoubleCount++;
         const nKey = cellKey(c.wq + HEX_DIRS[d].dq, c.wr + HEX_DIRS[d].dr);
-        if (cells[nKey] && !seenKeys.has(nKey)) {
-          seenKeys.add(nKey);
-          queue.push(nKey);
+        if (cells[nKey]) {
+          if (!seenKeys.has(nKey)) {
+            seenKeys.add(nKey);
+            queue.push(nKey);
+          }
+        } else if (externalCells?.[nKey]) {
+          const ext = externalCells[nKey];
+          if (ext.rivers?.includes(oppositeDir(d)) || BIOMES[ext.biome]?.isWater || ext.biome === "swamp") {
+            touchesWaterOrSwamp = true;
+          }
         }
       }
     }
@@ -510,27 +529,87 @@ class MinHeap {
 }
 
 /**
- * Connect Hub (0,0) to POIs via binary-heap A* road network with 0.32x cost multiplier on already-built road edges.
+ * Connect Hub (0,0) (or cross-border roads / region anchor in outer Atlas sectors) to POIs via binary-heap A* road network.
  */
-export function generateRoads(cells, targetPoiKeys = null) {
-  const hub = cells["0,0"];
-  if (!hub) return;
+export function generateRoads(cells, targetPoiKeys = null, { externalCells = null } = {}) {
+  const anchors = [];
+  const anchorKeys = new Set();
+  const addAnchor = (c) => {
+    if (!c) return;
+    const ak = cellKey(c.wq, c.wr);
+    if (!anchorKeys.has(ak)) {
+      anchorKeys.add(ak);
+      anchors.push(c);
+    }
+  };
 
-  const destinations = [];
-  for (const [key, cell] of Object.entries(cells)) {
-    if (key === "0,0" || !cell.poi) continue;
-    if (targetPoiKeys && !targetPoiKeys.has(key)) continue;
-    const t = cell.poi.type;
-    const dist = hexDistance(cell.wq, cell.wr, 0, 0);
-    if (t === "village" || t === "watchtower" || (t === "camp" && dist <= 9) || (t === "ruins" && dist <= 7) || (t === "shrine" && dist <= 6)) {
-      destinations.push(cell);
+  if (cells["0,0"]) addAnchor(cells["0,0"]);
+
+  if (externalCells) {
+    for (const c of Object.values(cells)) {
+      if (!Number.isFinite(BIOMES[c.biome]?.moveCost)) continue;
+      for (let d = 0; d < 6; d++) {
+        const ext = externalCells[cellKey(c.wq + HEX_DIRS[d].dq, c.wr + HEX_DIRS[d].dr)];
+        if (ext?.roads?.includes(oppositeDir(d))) {
+          c.roads = c.roads || [];
+          if (!c.roads.includes(d)) c.roads.push(d);
+          addAnchor(c);
+        }
+      }
     }
   }
 
-  destinations.sort((a, b) => hexDistance(a.wq, a.wr) - hexDistance(b.wq, b.wr));
+  if (anchors.length === 0) {
+    let bestAnchor = null;
+    let bestDist = Infinity;
+    for (const c of Object.values(cells)) {
+      if (!Number.isFinite(BIOMES[c.biome]?.moveCost)) continue;
+      const d = hexDistance(c.wq, c.wr, 0, 0);
+      if (d < bestDist) {
+        bestDist = d;
+        bestAnchor = c;
+      }
+    }
+    if (bestAnchor) addAnchor(bestAnchor);
+  }
 
-  for (const goal of destinations) {
-    const startKey = "0,0";
+  if (anchors.length === 0) return;
+
+  const destinations = [];
+  for (const [key, cell] of Object.entries(cells)) {
+    if (!cell.poi || anchorKeys.has(key)) continue;
+    if (targetPoiKeys && !targetPoiKeys.has(key)) continue;
+    const t = cell.poi.type;
+    let anchorDist = Infinity;
+    for (const a of anchors) {
+      const ad = hexDistance(cell.wq, cell.wr, a.wq, a.wr);
+      if (ad < anchorDist) anchorDist = ad;
+    }
+    if (
+      t === "village" ||
+      t === "watchtower" ||
+      (t === "camp" && anchorDist <= 11) ||
+      (t === "ruins" && anchorDist <= 8) ||
+      (t === "shrine" && anchorDist <= 7)
+    ) {
+      destinations.push({ cell, anchorDist });
+    }
+  }
+
+  destinations.sort((a, b) => a.anchorDist - b.anchorDist);
+
+  for (const { cell: goal } of destinations) {
+    let startCell = anchors[0];
+    let bestAnchorDist = hexDistance(goal.wq, goal.wr, startCell.wq, startCell.wr);
+    for (let idx = 1; idx < anchors.length; idx++) {
+      const ad = hexDistance(goal.wq, goal.wr, anchors[idx].wq, anchors[idx].wr);
+      if (ad < bestAnchorDist) {
+        bestAnchorDist = ad;
+        startCell = anchors[idx];
+      }
+    }
+
+    const startKey = cellKey(startCell.wq, startCell.wr);
     const goalKey = cellKey(goal.wq, goal.wr);
     const heap = new MinHeap();
     heap.push(startKey, 0);
@@ -588,7 +667,8 @@ export function generateRoads(cells, targetPoiKeys = null) {
 }
 
 /**
- * Generate a complete West Marches Overworld state `{ world, cells }`.
+ * Generate a West Marches Overworld region `{ world, cells }` on an infinite global hex lattice.
+ * Uses a 3-hex border halo so biomes, rivers, roads, and POIs stay seamless across adjacent Atlas regions.
  */
 export function generateWorldData({
   seed = "MarchesSauvages",
@@ -598,37 +678,92 @@ export function generateWorldData({
   climateStyle = "classic",
   poiDensity = 1.0,
   hubName = "Bastion d'Avant-Garde",
-  hexSize = DEFAULT_HEX_SIZE
+  hexSize = DEFAULT_HEX_SIZE,
+  atlasId = null,
+  atlasName = null,
+  regionX = 0,
+  regionY = 0,
+  sectorCols = null,
+  sectorRows = null,
+  baseHubOffset = null,
+  neighborCells = null
 } = {}) {
   const samplers = makeFieldSamplers(seed);
-  // Start hub near visual center; i=Math.floor(rows/2)+1, j=Math.floor(cols/2)+1
+  const effSectorCols = sectorCols || cols;
+  const effSectorRows = sectorRows || rows;
+  const effBaseHubOffset = baseHubOffset
+    ? { i: baseHubOffset.i, j: baseHubOffset.j }
+    : {
+        i: Math.floor(effSectorRows / 2) + 1,
+        j: Math.floor(effSectorCols / 2) + 1
+      };
   const hubOffset = {
-    i: Math.floor(rows / 2) + 1,
-    j: Math.floor(cols / 2) + 1
+    i: effBaseHubOffset.i - regionY * effSectorRows,
+    j: effBaseHubOffset.j - regionX * effSectorCols
   };
+  const effAtlasId = atlasId || samplers.baseSeed.toString(36);
 
-  const cells = {};
-  for (let i = 1; i <= rows; i++) {
-    for (let j = 1; j <= cols; j++) {
+  const HALO = 3;
+  const workCells = {};
+  const regionKeys = [];
+  const regionKeySet = new Set();
+
+  for (let i = 1 - HALO; i <= rows + HALO; i++) {
+    for (let j = 1 - HALO; j <= cols + HALO; j++) {
       const { wq, wr } = offsetToWorldAxial(i, j, hubOffset);
-      cells[cellKey(wq, wr)] = evaluateWorldTerrain(samplers, wq, wr, preset, 0, climateStyle);
+      const key = cellKey(wq, wr);
+      const inRegion = i >= 1 && i <= rows && j >= 1 && j <= cols;
+      if (inRegion) {
+        regionKeys.push(key);
+        regionKeySet.add(key);
+      }
+
+      if (!inRegion && neighborCells?.[key]) {
+        const cloned = structuredClone(neighborCells[key]);
+        cloned.locked = true;
+        workCells[key] = cloned;
+      } else {
+        workCells[key] = evaluateWorldTerrain(samplers, wq, wr, preset, 0, climateStyle);
+      }
     }
   }
 
-  // Starting Hub Bastion at (0,0)
-  cells["0,0"].poi = makePoiRecord("hub_bastion", hubName, cells["0,0"].biome, 0, 0, samplers.baseSeed, 0);
-  cells["0,0"].locked = true;
-  cells["0,0"].explored = true;
+  // Starting Hub Bastion at (0,0) when this region contains the global origin
+  if (workCells["0,0"]) {
+    workCells["0,0"].poi = makePoiRecord("hub_bastion", hubName, workCells["0,0"].biome, 0, 0, samplers.baseSeed, 0);
+    workCells["0,0"].locked = true;
+    workCells["0,0"].explored = true;
+  }
 
-  smoothRegionalBiomes(cells, { preset });
-  generateHydrology(cells, samplers.baseSeed);
-  assignPoisToCells(cells, samplers.baseSeed, poiDensity);
-  generateRoads(cells);
-  sanitizeCellNetworks(cells);
+  smoothRegionalBiomes(workCells, { preset });
+  generateHydrology(workCells, samplers.baseSeed);
+  assignPoisToCells(workCells, samplers.baseSeed, poiDensity, regionKeys);
+
+  const cells = {};
+  for (const key of regionKeys) {
+    cells[key] = workCells[key];
+  }
+
+  const haloExternalCells = {};
+  for (const [k, c] of Object.entries(workCells)) {
+    if (!regionKeySet.has(k)) {
+      haloExternalCells[k] = neighborCells?.[k] ?? c;
+    }
+  }
+
+  generateRoads(cells, null, { externalCells: neighborCells });
+  sanitizeCellNetworks(cells, { externalCells: haloExternalCells });
 
   return {
     world: {
       seed: String(seed),
+      atlasId: effAtlasId,
+      atlasName: String(atlasName || "Les Marches Sauvages"),
+      regionX,
+      regionY,
+      sectorCols: effSectorCols,
+      sectorRows: effSectorRows,
+      baseHubOffset: effBaseHubOffset,
       cols,
       rows,
       preset,
@@ -668,6 +803,11 @@ export function expandWorldData(state, direction) {
     i: world.hubOffset.i + addNorth,
     j: world.hubOffset.j + addWest
   };
+  if ((world.regionX ?? 0) === 0 && (world.regionY ?? 0) === 0) {
+    world.sectorCols = world.cols;
+    world.sectorRows = world.rows;
+    world.baseHubOffset = { i: world.hubOffset.i, j: world.hubOffset.j };
+  }
 
   const newHubPixel = hexCenterPixel(world.hubOffset.i, world.hubOffset.j, world.hexSize);
   const shiftDelta = {
