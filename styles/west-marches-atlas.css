@@ -273,4 +273,43 @@
     font-size: 11px;
     padding: 4px 7px;
   }
+
+  .wma-inspect-tip {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 8px;
+    margin-bottom: 8px;
+    border-radius: 5px;
+    border: 1px solid rgba(250, 204, 21, 0.35);
+    background: rgba(234, 179, 8, 0.12);
+    color: #fef3c7;
+    font-size: 11px;
+    line-height: 1.3;
+  }
+
+  .wma-jump-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-bottom: 8px;
+  }
+
+  .wma-jump-row input[type="number"] {
+    width: 58px;
+    text-align: center;
+    padding: 4px 5px;
+  }
+
+  .wma-neighbor-bar {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 4px;
+    margin-bottom: 8px;
+  }
+
+  .wma-neighbor-bar .wma-btn {
+    padding: 4px 2px;
+    font-size: 10px;
+  }
 }

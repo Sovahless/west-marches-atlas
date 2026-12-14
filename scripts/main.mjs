@@ -275,6 +275,21 @@ Hooks.once("ready", async () => {
   });
 });
 
+// Wire Alt + Left-Click quick-inspect shortcut on Overworld scenes
+Hooks.on("canvasReady", () => {
+  canvas?.westMarchesAtlas?.setQuickInspectHandler((info) => {
+    if (!info || !game.user?.isGM) return;
+    let app = foundry.applications.instances.get("west-marches-brush-hud");
+    if (!app) {
+      app = new WestMarchesBrushApp({ selectedKey: info.key });
+      app.render({ force: true });
+    } else {
+      app.inspectHexKey(info.key);
+      app.bringToFront?.();
+    }
+  });
+});
+
 // Add Scene Controls tools (Foundry v14 Record<string, SceneControl> shape)
 Hooks.on("getSceneControlButtons", (controls) => {
   const tokenTools = controls?.tokens?.tools;

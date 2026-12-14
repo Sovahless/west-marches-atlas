@@ -30,72 +30,116 @@ function makeFieldSamplers(seed) {
   const baseSeed = cyrb128(seed);
   return {
     baseSeed,
+    oceanAngle: ((baseSeed % 360) * Math.PI) / 180,
     elev: new Simplex2D((baseSeed + 101) >>> 0),
     ridge: new Simplex2D((baseSeed + 202) >>> 0),
     moist: new Simplex2D((baseSeed + 303) >>> 0),
     temp: new Simplex2D((baseSeed + 404) >>> 0),
-    corr: new Simplex2D((baseSeed + 505) >>> 0)
+    corr: new Simplex2D((baseSeed + 505) >>> 0),
+    warpX: new Simplex2D((baseSeed + 606) >>> 0),
+    warpY: new Simplex2D((baseSeed + 707) >>> 0)
   };
 }
 
+function pickDominantLandBiome(cells, cell, fallback = "plains") {
+  const counts = {};
+  let best = fallback;
+  let bestCount = 0;
+  for (const d of HEX_DIRS) {
+    const nb = cells[cellKey(cell.wq + d.dq, cell.wr + d.dr)];
+    if (!nb || BIOMES[nb.biome]?.isWater) continue;
+    counts[nb.biome] = (counts[nb.biome] || 0) + 1;
+    if (counts[nb.biome] > bestCount) {
+      bestCount = counts[nb.biome];
+      best = nb.biome;
+    }
+  }
+  return best;
+}
+
 /**
- * Evaluate continuous biome, elevation, moisture & temperature at infinite world axial (wq, wr).
+ * Evaluate coherent macro-regional biome, elevation, moisture & temperature at infinite world axial (wq, wr).
  */
-export function evaluateWorldTerrain(samplers, wq, wr, preset = "frontier", variantSalt = 0) {
+export function evaluateWorldTerrain(
+  samplers,
+  wq,
+  wr,
+  preset = "frontier",
+  variantSalt = 0,
+  climateStyle = "classic"
+) {
   const { x, y } = axialToSpace(wq, wr);
-  const scale = 0.068;
   const dist = hexDistance(wq, wr, 0, 0);
 
-  let e = samplers.elev.fbm(x * scale, y * scale, 4);
-  const r = samplers.ridge.ridge(x * scale * 1.15, y * scale * 1.15, 3);
-  e = e * 0.68 + r * 0.32;
+  // Domain warping turns rigid grid bands into organic peninsulas, valleys & climate zones
+  const wx = x + (samplers.warpX.fbm(x * 0.022, y * 0.022, 2, 2.0, 0.4) - 0.5) * 5.0;
+  const wy = y + (samplers.warpY.fbm(x * 0.022 + 19.7, y * 0.022 - 31.4, 2, 2.0, 0.4) - 0.5) * 5.0;
 
-  // Apply geography preset shaping
+  // Macro regional elevation & mountain spine ridges
+  const elevBase = samplers.elev.fbm(wx * 0.028, wy * 0.028, 3, 2.0, 0.38);
+  const ridgeVal = samplers.ridge.ridge(wx * 0.032, wy * 0.032, 2, 2.0, 0.38);
+  let e = elevBase * 0.72 + ridgeVal * 0.28;
+
+  // Geography preset shaping (coherent seas instead of inland puddles)
   if (preset === "frontier") {
-    // Keep heartland near (0,0) mostly habitable; coastal ocean can form on the western/southern fringe
-    const coastBias = (-x * 0.015 + y * 0.008);
-    e = e - coastBias * 0.14;
+    const coastProj = (wx * Math.cos(samplers.oceanAngle) + wy * Math.sin(samplers.oceanAngle)) / 18;
+    e = e * 0.72 + 0.24 + coastProj * 0.28;
+    if (coastProj > -0.35) e = Math.max(e, 0.37);
     if (dist <= 3) e = Math.max(e, 0.44);
   } else if (preset === "continent") {
-    const radial = Math.min(1, dist / 20);
-    e = e * (1 - 0.35 * radial * radial);
+    const radial = Math.min(1.25, dist / 14);
+    e = e * 0.72 + 0.30 - 0.28 * radial * radial;
     if (dist <= 4) e = Math.max(e, 0.45);
   } else if (preset === "archipelago") {
-    const islandNoise = samplers.elev.fbm(x * scale * 1.9 + 14.3, y * scale * 1.9 - 7.1, 3);
-    e = islandNoise * 0.72 + r * 0.28 - 0.14;
-    if (dist <= 1) e = Math.max(e, 0.45);
+    const islandNoise = samplers.elev.fbm(wx * 0.042 + 14.3, wy * 0.042 - 7.1, 2, 2.0, 0.35);
+    e = islandNoise * 0.78 + ridgeVal * 0.22 - 0.08;
+    if (dist <= 2) e = Math.max(e, 0.44);
   } else if (preset === "inland") {
-    e = Math.max(0.36, e * 0.85 + 0.18);
+    e = Math.max(0.38, e * 0.78 + 0.24);
   }
 
-  let m = samplers.moist.fbm(x * scale * 0.9 + 31.2, y * scale * 0.9 + 11.7, 4);
-  let t = samplers.temp.fbm(x * scale * 0.55 - 19.4, y * scale * 0.55 + 42.1, 3);
-  // Subtle north-south climate gradient + altitude cooling
-  t = Math.max(0, Math.min(1, t - y * 0.012 - Math.max(0, e - 0.6) * 0.55));
-  const c = samplers.corr.fbm(x * scale * 1.1 + 77.7, y * scale * 1.1 - 51.3, 3);
+  const m = samplers.moist.fbm(wx * 0.026 + 31.2, wy * 0.026 + 11.7, 3, 2.0, 0.36);
+  const tRaw = samplers.temp.fbm(wx * 0.020 - 19.4, wy * 0.020 + 42.1, 2, 2.0, 0.35);
+  const t = Math.max(0, Math.min(1, tRaw * 0.65 + 0.22 - wy * 0.016 - Math.max(0, e - 0.58) * 0.60));
+  const c = samplers.corr.fbm(wx * 0.026 + 77.7, wy * 0.026 - 51.3, 2, 2.0, 0.35);
 
-  // Guarantee starting Bastion hex & immediate surrounding charter land are welcoming
   if (wq === 0 && wr === 0) {
     e = 0.46;
-    m = 0.52;
-    t = 0.55;
   }
 
   let biome = "plains";
-  if (e < 0.27) biome = "deep_ocean";
-  else if (e < 0.35) biome = "coast";
-  else if (dist >= 7 && c > 0.72 && e > 0.38) biome = "corrupted";
-  else if (e > 0.78) biome = t < 0.45 ? "snow_peaks" : "mountains";
-  else if (e > 0.67) biome = t < 0.34 ? "snow_peaks" : "mountains";
-  else if (e > 0.57) biome = (t > 0.72 && m < 0.34) ? "badlands" : "hills";
-  else if (m > 0.67 && t > 0.45) biome = "swamp";
-  else if (m < 0.32 && t > 0.64) biome = "desert";
-  else if (t > 0.74 && m < 0.44) biome = "badlands";
-  else if (m > 0.54) biome = t < 0.38 ? "taiga" : "forest";
-  else if (t < 0.32) biome = "taiga";
-  else biome = "plains";
+  if (e < 0.28) {
+    biome = "deep_ocean";
+  } else if (e < 0.36) {
+    biome = "coast";
+  } else {
+    const isTemperate = climateStyle === "temperate";
+    const isExotic = climateStyle === "exotic";
+    const minCorrDist = isExotic ? 6 : 10;
+    const corrThresh = isExotic ? 0.71 : 0.79;
+    const minAridDist = isExotic ? 5 : 8;
 
-  // Ensure Bastion (0,0) is always habitable plains or hills
+    if (!isTemperate && dist >= minCorrDist && c > corrThresh && e > 0.38) {
+      biome = "corrupted";
+    } else if (!isTemperate && dist >= minAridDist && t > (isExotic ? 0.60 : 0.65) && m < (isExotic ? 0.38 : 0.34)) {
+      biome = e > 0.56 ? "badlands" : "desert";
+    } else if (e > 0.74) {
+      biome = t < 0.42 ? "snow_peaks" : "mountains";
+    } else if (e > 0.63) {
+      biome = t < 0.28 ? "snow_peaks" : "mountains";
+    } else if (e > 0.54) {
+      biome = "hills";
+    } else if ((e < 0.44 && m > 0.60 && t > 0.36) || (m > 0.69 && t > 0.38)) {
+      biome = "swamp";
+    } else if (t < 0.35) {
+      biome = m > 0.35 ? "taiga" : "plains";
+    } else if (m > 0.51) {
+      biome = "forest";
+    } else {
+      biome = "plains";
+    }
+  }
+
   if (wq === 0 && wr === 0 && (BIOMES[biome].isWater || biome === "mountains" || biome === "snow_peaks")) {
     biome = "plains";
   }
@@ -118,6 +162,138 @@ export function evaluateWorldTerrain(samplers, wq, wr, preset = "frontier", vari
     locked: wq === 0 && wr === 0,
     battlemapSceneId: null
   };
+}
+
+/**
+ * 2-Pass Regional Biome Coherence Filter:
+ * - Absorbs tiny inland coast/ocean puddles and builds clean 1-hex coastal shelves hugging seas
+ * - Removes isolated 1-hex biome confetti and impossible hot/frozen climate clashes
+ * - Strictly preserves locked cells & Bastion (0,0)
+ */
+export function smoothRegionalBiomes(cells, { preset = "frontier", targetKeys = null } = {}) {
+  const keySet = targetKeys ? new Set(targetKeys) : null;
+  const canMutate = (k, cell) => Boolean(cell) && (!keySet || keySet.has(k)) && !cell.locked && !(cell.wq === 0 && cell.wr === 0);
+
+  // Pass A: Heal small inland water puddles & shape clean coastal shelves
+  const visitedWater = new Set();
+  for (const [startKey, startCell] of Object.entries(cells)) {
+    if (visitedWater.has(startKey) || !BIOMES[startCell.biome]?.isWater) continue;
+    const queue = [startKey];
+    const comp = [];
+    let touchesBorder = false;
+    visitedWater.add(startKey);
+
+    while (queue.length) {
+      const k = queue.shift();
+      const c = cells[k];
+      comp.push({ key: k, cell: c });
+      let neighborCount = 0;
+      for (const d of HEX_DIRS) {
+        const nk = cellKey(c.wq + d.dq, c.wr + d.dr);
+        const nb = cells[nk];
+        if (!nb) continue;
+        neighborCount++;
+        if (BIOMES[nb.biome]?.isWater && !visitedWater.has(nk)) {
+          visitedWater.add(nk);
+          queue.push(nk);
+        }
+      }
+      if (neighborCount < 6) touchesBorder = true;
+    }
+
+    const minSeaSize = preset === "archipelago" ? 3 : 6;
+    if ((!touchesBorder && comp.length < minSeaSize) || comp.length < 3) {
+      for (const { key, cell } of comp) {
+        if (!canMutate(key, cell)) continue;
+        cell.elevation = Math.max(cell.elevation ?? 0.39, 0.39);
+        cell.biome = (cell.moisture ?? 0.5) > 0.56 ? "swamp" : ((cell.moisture ?? 0.5) > 0.48 ? "forest" : "plains");
+      }
+    }
+  }
+
+  for (const [k, cell] of Object.entries(cells)) {
+    if (!canMutate(k, cell) || !BIOMES[cell.biome]?.isWater) continue;
+    let touchesLand = false;
+    for (const d of HEX_DIRS) {
+      const nb = cells[cellKey(cell.wq + d.dq, cell.wr + d.dr)];
+      if (nb && !BIOMES[nb.biome]?.isWater) {
+        touchesLand = true;
+        break;
+      }
+    }
+    if (touchesLand) cell.biome = "coast";
+    else cell.biome = (cell.elevation ?? 0.25) < 0.32 ? "deep_ocean" : "coast";
+  }
+
+  // Pass B: 2-pass anti-confetti & ecotone clash filter on land cells
+  const HOT_ARID = new Set(["desert", "badlands"]);
+  const COLD_WET = new Set(["snow_peaks", "taiga", "swamp", "forest"]);
+
+  for (let pass = 0; pass < 2; pass++) {
+    const snap = new Map(Object.entries(cells).map(([k, c]) => [k, c.biome]));
+
+    for (const [k, cell] of Object.entries(cells)) {
+      if (!canMutate(k, cell)) continue;
+      const curBiome = snap.get(k);
+      if (BIOMES[curBiome]?.isWater) continue;
+
+      const landCounts = {};
+      let touchesWater = false;
+      let touchesColdWet = false;
+      let topBiome = null;
+      let topCount = 0;
+
+      for (const d of HEX_DIRS) {
+        const nb = cells[cellKey(cell.wq + d.dq, cell.wr + d.dr)];
+        if (!nb) continue;
+        const nbBiome = snap.get(cellKey(nb.wq, nb.wr));
+        if (BIOMES[nbBiome]?.isWater) {
+          touchesWater = true;
+          continue;
+        }
+        landCounts[nbBiome] = (landCounts[nbBiome] || 0) + 1;
+        if (COLD_WET.has(nbBiome)) touchesColdWet = true;
+        if (landCounts[nbBiome] > topCount) {
+          topCount = landCounts[nbBiome];
+          topBiome = nbBiome;
+        }
+      }
+
+      if (!topBiome) continue;
+      const sameCount = landCounts[curBiome] || 0;
+      let nextBiome = curBiome;
+
+      if (curBiome === "snow_peaks" && (landCounts.snow_peaks || 0) === 0 && (landCounts.mountains || 0) < 2) {
+        nextBiome = "mountains";
+      } else if (curBiome === "mountains" && ((landCounts.mountains || 0) + (landCounts.snow_peaks || 0)) === 0 && (landCounts.hills || 0) < 2) {
+        nextBiome = "hills";
+      } else if ((curBiome === "mountains" || curBiome === "snow_peaks") && touchesWater && ((landCounts.mountains || 0) + (landCounts.snow_peaks || 0)) < 2) {
+        nextBiome = "hills";
+      } else if (curBiome === "corrupted" && (landCounts.corrupted || 0) < 2) {
+        nextBiome = topBiome === "corrupted" ? "hills" : topBiome;
+      } else if (curBiome === "badlands" && ((landCounts.badlands || 0) + (landCounts.desert || 0)) < 2) {
+        nextBiome = "hills";
+      } else if (curBiome === "desert" && ((landCounts.desert || 0) + (landCounts.badlands || 0)) < 2) {
+        nextBiome = "plains";
+      }
+
+      if (HOT_ARID.has(nextBiome) && touchesColdWet) {
+        nextBiome = (cell.elevation ?? 0.5) > 0.52 ? "hills" : "plains";
+      }
+
+      const finalSameCount = landCounts[nextBiome] || 0;
+      if ((finalSameCount === 0 && topCount >= 2) || topCount >= 4) {
+        nextBiome = topBiome;
+      }
+
+      // Avoid putting corrupted/desert back onto Bastion-adjacent ring or impossible clashes during majority adoption
+      if (HOT_ARID.has(nextBiome) && touchesColdWet) {
+        nextBiome = (cell.elevation ?? 0.5) > 0.52 ? "hills" : "plains";
+      }
+
+      cell.biome = nextBiome;
+    }
+  }
 }
 
 /**
@@ -360,6 +536,7 @@ export function generateWorldData({
   cols = 25,
   rows = 19,
   preset = "frontier",
+  climateStyle = "classic",
   poiDensity = 1.0,
   hubName = "Bastion d'Avant-Garde",
   hexSize = DEFAULT_HEX_SIZE
@@ -375,7 +552,7 @@ export function generateWorldData({
   for (let i = 1; i <= rows; i++) {
     for (let j = 1; j <= cols; j++) {
       const { wq, wr } = offsetToWorldAxial(i, j, hubOffset);
-      cells[cellKey(wq, wr)] = evaluateWorldTerrain(samplers, wq, wr, preset);
+      cells[cellKey(wq, wr)] = evaluateWorldTerrain(samplers, wq, wr, preset, 0, climateStyle);
     }
   }
 
@@ -384,6 +561,7 @@ export function generateWorldData({
   cells["0,0"].locked = true;
   cells["0,0"].explored = true;
 
+  smoothRegionalBiomes(cells, { preset });
   generateHydrology(cells, samplers.baseSeed);
   assignPoisToCells(cells, samplers.baseSeed, poiDensity);
   generateRoads(cells);
@@ -395,6 +573,7 @@ export function generateWorldData({
       cols,
       rows,
       preset,
+      climateStyle,
       poiDensity: Number(poiDensity) || 1.0,
       hubName: String(hubName || "Bastion d'Avant-Garde"),
       hexSize,
@@ -437,13 +616,14 @@ export function expandWorldData(state, direction) {
     dy: newHubPixel.y - oldHubPixel.y
   };
 
+  const climateStyle = world.climateStyle || "classic";
   const newKeys = [];
   for (let i = 1; i <= world.rows; i++) {
     for (let j = 1; j <= world.cols; j++) {
       const { wq, wr } = offsetToWorldAxial(i, j, world.hubOffset);
       const key = cellKey(wq, wr);
       if (!cells[key]) {
-        const cell = evaluateWorldTerrain(samplers, wq, wr, world.preset);
+        const cell = evaluateWorldTerrain(samplers, wq, wr, world.preset, 0, climateStyle);
         cell.explored = false; // New frontier starts under Fog of War
         cells[key] = cell;
         newKeys.push(key);
@@ -451,6 +631,9 @@ export function expandWorldData(state, direction) {
     }
   }
 
+  if (newKeys.length) {
+    smoothRegionalBiomes(cells, { preset: world.preset, targetKeys: newKeys });
+  }
   generateHydrology(cells, samplers.baseSeed, newKeys);
   const newPoiKeys = assignPoisToCells(cells, samplers.baseSeed, world.poiDensity, newKeys);
   if (newPoiKeys.length) {
@@ -472,6 +655,7 @@ export function regenerateLocalZone(state, centerQ, centerR, radius = 2, salt = 
   const world = structuredClone(state.world);
   const cells = structuredClone(state.cells);
   const samplers = makeFieldSamplers(`${world.seed}:${salt}`);
+  const climateStyle = world.climateStyle || "classic";
   const unlockedKeys = [];
 
   for (const [key, cell] of Object.entries(cells)) {
@@ -479,7 +663,7 @@ export function regenerateLocalZone(state, centerQ, centerR, radius = 2, salt = 
     if (cell.locked) continue;
 
     const wasExplored = Boolean(cell.explored);
-    const fresh = evaluateWorldTerrain(samplers, cell.wq, cell.wr, world.preset, salt & 0xffff);
+    const fresh = evaluateWorldTerrain(samplers, cell.wq, cell.wr, world.preset, salt & 0xffff, climateStyle);
     fresh.explored = wasExplored;
     cells[key] = fresh;
     unlockedKeys.push(key);
@@ -498,6 +682,7 @@ export function regenerateLocalZone(state, centerQ, centerR, radius = 2, salt = 
         });
       }
     }
+    smoothRegionalBiomes(cells, { preset: world.preset, targetKeys: unlockedKeys });
     generateHydrology(cells, samplers.baseSeed, unlockedKeys);
     assignPoisToCells(cells, samplers.baseSeed, world.poiDensity, unlockedKeys);
     generateRoads(cells);
@@ -507,6 +692,63 @@ export function regenerateLocalZone(state, centerQ, centerR, radius = 2, salt = 
   return {
     state: { world, cells },
     regeneratedKeys: unlockedKeys
+  };
+}
+
+/**
+ * Re-evaluate unlocked cells on an existing world using macro-regional terrain + 2-pass smoothing
+ * while preserving exploration state, locked cells, and any existing POIs / linked battlemaps.
+ */
+export function reorganizeWorldBiomes(state, climateStyle = "classic") {
+  const world = structuredClone(state.world);
+  const cells = structuredClone(state.cells);
+  world.climateStyle = climateStyle || world.climateStyle || "classic";
+  const samplers = makeFieldSamplers(world.seed);
+  const unlockedKeys = [];
+
+  for (const [key, oldCell] of Object.entries(cells)) {
+    if (oldCell.locked || (oldCell.wq === 0 && oldCell.wr === 0)) continue;
+
+    const fresh = evaluateWorldTerrain(samplers, oldCell.wq, oldCell.wr, world.preset, 0, world.climateStyle);
+    fresh.explored = Boolean(oldCell.explored);
+    fresh.battlemapSceneId = oldCell.battlemapSceneId ?? null;
+    if (oldCell.poi) {
+      fresh.poi = structuredClone(oldCell.poi);
+      if (BIOMES[fresh.biome]?.isWater) {
+        fresh.biome = "plains";
+        fresh.elevation = Math.max(fresh.elevation, 0.42);
+      }
+    }
+    cells[key] = fresh;
+    unlockedKeys.push(key);
+  }
+
+  if (unlockedKeys.length) {
+    const unlockedSet = new Set(unlockedKeys);
+    for (const [k, cell] of Object.entries(cells)) {
+      if (unlockedSet.has(k)) continue;
+      for (const prop of ["roads", "rivers"]) {
+        if (!cell[prop]?.length) continue;
+        cell[prop] = cell[prop].filter((d) => {
+          const nKey = cellKey(cell.wq + HEX_DIRS[d].dq, cell.wr + HEX_DIRS[d].dr);
+          return !unlockedSet.has(nKey);
+        });
+      }
+    }
+    smoothRegionalBiomes(cells, { preset: world.preset, targetKeys: unlockedKeys });
+    for (const key of unlockedKeys) {
+      if (cells[key]?.poi && BIOMES[cells[key].biome]?.isWater) {
+        cells[key].biome = "plains";
+      }
+    }
+    generateHydrology(cells, samplers.baseSeed, unlockedKeys);
+    generateRoads(cells);
+    sanitizeCellNetworks(cells);
+  }
+
+  return {
+    state: { world, cells },
+    updatedCount: unlockedKeys.length
   };
 }
 

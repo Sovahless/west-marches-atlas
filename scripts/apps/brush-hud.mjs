@@ -11,8 +11,10 @@ import {
   POIS,
   POI_LIST,
   cellKey,
+  hexCenterPixel,
   hexDistance,
-  oppositeDir
+  oppositeDir,
+  worldAxialToOffset
 } from "../constants.mjs";
 import { generateHexBattlemap } from "../generator/battlemap-gen.mjs";
 import { bakeOverworldBackground } from "../generator/overworld-baker.mjs";
@@ -50,7 +52,7 @@ export class WestMarchesBrushApp extends ApplicationV2 {
     this.linkAction = "add"; // add | erase
     this.selectedPoi = "ruins";
     this.fogAction = "reveal"; // reveal | hide
-    this.selectedKey = "0,0";
+    this.selectedKey = options.selectedKey || "0,0";
 
     this._pendingCells = null;
     this._dirtyKeys = new Set();
@@ -63,10 +65,28 @@ export class WestMarchesBrushApp extends ApplicationV2 {
     layer.setSelectedHex(this.selectedKey);
     layer.setToolHandler({
       capturePointer: this.mode !== "inspect",
+      onHexClick: (info) => this._handleHexPointer(info, true),
       onHexDown: (info) => this._handleHexPointer(info, true),
       onHexDrag: (info) => this._handleHexPointer(info, false),
       onHexUp: () => this._commitStroke()
     });
+  }
+
+  async inspectHexKey(key, { pan = false } = {}) {
+    const scene = canvas?.scene;
+    const cells = scene?.getFlag(MODULE_ID, "cells");
+    const world = scene?.getFlag(MODULE_ID, "world");
+    if (!cells?.[key] || !world) return;
+    this.mode = "inspect";
+    this.selectedKey = key;
+    canvas?.westMarchesAtlas?.setSelectedHex(key);
+    if (pan && canvas?.animatePan) {
+      const c = cells[key];
+      const off = worldAxialToOffset(c.wq, c.wr, world.hubOffset);
+      const pt = hexCenterPixel(off.i, off.j, world.hexSize);
+      canvas.animatePan({ x: pt.x, y: pt.y, duration: 250 });
+    }
+    this.render({ force: true });
   }
 
   async _onFirstRender(context, options) {
@@ -219,18 +239,39 @@ export class WestMarchesBrushApp extends ApplicationV2 {
 
     let bodyHtml = "";
     if (this.mode === "inspect") {
+      const world = scene.getFlag(MODULE_ID, "world");
+      const cells = scene.getFlag(MODULE_ID, "cells");
       const bDef = BIOMES[cell.biome] || BIOMES.plains;
       const pDef = cell.poi ? (POIS[cell.poi.type] || POIS.ruins) : null;
       const hasBm = Boolean(cell.battlemapSceneId && game.scenes?.get(cell.battlemapSceneId));
       const thumb = `${ASSET_ROOT}/hexes/${cell.biome}_0${cell.variant || 1}.webp`;
 
+      const neighborButtons = HEX_DIRS.map((d) => {
+        const nk = cellKey(cell.wq + d.dq, cell.wr + d.dr);
+        const nb = cells?.[nk];
+        return `<button type="button" class="wma-btn" data-jump-key="${nk}" ${nb ? "" : "disabled"} title="${nb ? `${d.label} (${nk})` : "Hors carte"}">${d.id}</button>`;
+      }).join("");
+
       bodyHtml = `
         <div class="wma-section">
+          <div class="wma-inspect-tip">
+            <i class="fa-solid fa-hand-pointer"></i>
+            <span><strong>Cliquez sur n'importe quelle case</strong> de la carte pour l'inspecter <em>(ou Alt+Clic à tout moment)</em>.</span>
+          </div>
+
+          <div class="wma-jump-row">
+            <label for="wma-jump-q" class="wma-muted" style="margin:0;">(q, r)</label>
+            <input type="number" id="wma-jump-q" value="${cell.wq}" step="1">
+            <input type="number" id="wma-jump-r" value="${cell.wr}" step="1">
+            <button type="button" class="wma-btn" data-action="jumpCoords" title="Inspecter ces coordonnées">Aller</button>
+            <button type="button" class="wma-btn" data-action="centerCamHex" title="Centrer la caméra sur cet hexagone"><i class="fa-solid fa-crosshairs"></i></button>
+          </div>
+
           <div class="wma-inspector-header">
             <img src="${thumb}" class="wma-inspector-thumb" alt="">
             <div>
               <div style="font-weight:800;font-size:14px;color:#fef3c7;">${foundry.utils.escapeHTML(bDef.label)}</div>
-              <div class="wma-muted">Hex <code>(${cell.wq}, ${cell.wr})</code> &bull; Alt. ${Math.round((cell.elevation ?? 0.5) * 100)}%</div>
+              <div class="wma-muted">Hex <code>(${cell.wq}, ${cell.wr})</code> &bull; Alt. ${Math.round((cell.elevation ?? 0.5) * 100)}% &bull; Hum. ${Math.round((cell.moisture ?? 0.5) * 100)}% &bull; Temp. ${Math.round((cell.temperature ?? 0.5) * 100)}%</div>
               <div class="wma-pill-row">
                 <span class="wma-pill ${cell.explored ? "is-green" : "is-red"}">${cell.explored ? "Exploré" : "Brouillard"}</span>
                 ${cell.locked ? `<span class="wma-pill is-gold">🔒 Verrouillé</span>` : ""}
@@ -238,6 +279,10 @@ export class WestMarchesBrushApp extends ApplicationV2 {
                 ${cell.roads?.length ? `<span class="wma-pill">Route (${cell.roads.length})</span>` : ""}
               </div>
             </div>
+          </div>
+
+          <div class="wma-neighbor-bar" title="Inspecter un hexagone voisin">
+            ${neighborButtons}
           </div>
 
           ${cell.poi ? `
@@ -425,6 +470,29 @@ export class WestMarchesBrushApp extends ApplicationV2 {
       const journal = jId ? game.journal?.get(jId) : null;
       if (journal) journal.sheet.render({ force: true });
     });
+
+    el.querySelector('[data-action="jumpCoords"]')?.addEventListener("click", () => {
+      const q = Number(el.querySelector("#wma-jump-q")?.value);
+      const r = Number(el.querySelector("#wma-jump-r")?.value);
+      if (!Number.isFinite(q) || !Number.isFinite(r)) return;
+      const key = cellKey(Math.trunc(q), Math.trunc(r));
+      const cells = canvas?.scene?.getFlag(MODULE_ID, "cells");
+      if (!cells?.[key]) {
+        ui.notifications?.warn(`Hexagone (${Math.trunc(q)}, ${Math.trunc(r)}) hors des limites de la carte.`);
+        return;
+      }
+      this.inspectHexKey(key, { pan: true });
+    });
+
+    el.querySelector('[data-action="centerCamHex"]')?.addEventListener("click", () => {
+      this.inspectHexKey(this.selectedKey, { pan: true });
+    });
+
+    for (const jb of el.querySelectorAll("[data-jump-key]")) {
+      jb.addEventListener("click", () => {
+        if (jb.dataset.jumpKey) this.inspectHexKey(jb.dataset.jumpKey, { pan: true });
+      });
+    }
 
     const launchBattlemap = async (forceNewVariant) => {
       const scene = canvas?.scene;

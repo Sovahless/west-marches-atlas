@@ -40,11 +40,14 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
     this.labelsContainer = null;
     this.highlightGraphics = null;
 
-    this._activeTool = null; // { mode, onHexDown, onHexDrag, onHexUp, onHover }
+    this._activeTool = null; // { mode, onHexDown, onHexClick, onHexDrag, onHexUp, onHover }
+    this._onQuickInspect = null;
     this._isDragging = false;
     this._lastHoverKey = null;
     this._selectedKey = null;
     this._boundPointerHandlers = null;
+    this._domViewHandlers = null;
+    this._clickStart = null;
   }
 
   async _draw(options) {
@@ -56,6 +59,14 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
 
     this.refreshOverlay();
     this._bindStageEvents();
+
+    // Reconnect any open Brush Inspector / Player Note HUD after canvas redraws
+    foundry.applications.instances.get("west-marches-brush-hud")?._installCanvasTool?.();
+    foundry.applications.instances.get("west-marches-player-note")?._installCanvasTool?.();
+  }
+
+  setQuickInspectHandler(fn) {
+    this._onQuickInspect = typeof fn === "function" ? fn : null;
   }
 
   async _tearDown(options) {
@@ -249,6 +260,30 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
     if (this._selectedKey) drawHexRing(this._selectedKey, 0xf59e0b, 5, 0.95);
   }
 
+  _clientToHex(clientX, clientY) {
+    if (!this.isOverworldActive() || !canvas?.app?.renderer || !canvas?.stage) return null;
+    const world = canvas?.scene?.getFlag(MODULE_ID, "world");
+    const cells = canvas?.scene?.getFlag(MODULE_ID, "cells");
+    if (!world || !cells) return null;
+
+    const globalPt = new PIXI.Point();
+    if (canvas.app.renderer.events?.mapPositionToPoint) {
+      canvas.app.renderer.events.mapPositionToPoint(globalPt, clientX, clientY);
+    } else if (canvas.app.view) {
+      const rect = canvas.app.view.getBoundingClientRect();
+      globalPt.set(clientX - rect.left, clientY - rect.top);
+    }
+    const pt = canvas.stage.toLocal(globalPt);
+    const off = pixelToOffsetOddR(pt.x, pt.y, world.hexSize);
+    if (off.i < 1 || off.i > world.rows || off.j < 1 || off.j > world.cols) return null;
+
+    const { wq, wr } = offsetToWorldAxial(off.i, off.j, world.hubOffset);
+    const key = cellKey(wq, wr);
+    const cell = cells[key];
+    if (!cell) return null;
+    return { wq, wr, i: off.i, j: off.j, key, cell };
+  }
+
   _pointerEventToHex(event) {
     if (!this.isOverworldActive()) return null;
     const world = canvas?.scene?.getFlag(MODULE_ID, "world");
@@ -271,8 +306,8 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
     if (!canvas?.stage) return;
 
     const onDown = (ev) => {
-      if (!this._activeTool || ev.button !== 0) return;
-      if (this._activeTool.capturePointer) ev.stopPropagation();
+      if (!this._activeTool?.capturePointer || ev.button !== 0) return;
+      ev.stopPropagation();
       const info = this._pointerEventToHex(ev);
       if (!info) return;
       this._isDragging = true;
@@ -280,8 +315,8 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
     };
 
     const onMove = (ev) => {
-      if (!this._activeTool) return;
-      if (this._isDragging && this._activeTool.capturePointer) ev.stopPropagation();
+      if (!this._activeTool?.capturePointer) return;
+      if (this._isDragging) ev.stopPropagation();
       const info = this._pointerEventToHex(ev);
       const nextKey = info?.key ?? null;
       if (nextKey !== this._lastHoverKey) {
@@ -295,8 +330,8 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
     };
 
     const onUp = (ev) => {
-      if (!this._isDragging) return;
-      if (this._activeTool?.capturePointer) ev.stopPropagation();
+      if (!this._isDragging || !this._activeTool?.capturePointer) return;
+      ev.stopPropagation();
       this._isDragging = false;
       this._activeTool?.onHexUp?.(ev);
     };
@@ -307,18 +342,71 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
     canvas.stage.on("pointerup", onUp);
     canvas.stage.on("pointerupoutside", onUp);
     this._boundPointerHandlers = { onDown, onMove, onUp };
+
+    // Native DOM click/hover listeners on the canvas element for non-capturing Inspecter & Alt+Click shortcut
+    // (immune to TokenLayer / NoteLayer MouseInteractionManager swallowing PIXI clicks)
+    const view = canvas.app?.view;
+    if (view) {
+      const onDomDown = (ev) => {
+        if (ev.button !== 0 || ev.target !== view) return;
+        if (!this.isOverworldActive()) return;
+        this._clickStart = { x: ev.clientX, y: ev.clientY, altKey: ev.altKey };
+      };
+      const onDomMove = (ev) => {
+        if (this._activeTool?.capturePointer || !this._activeTool) return;
+        if (ev.target !== view) return;
+        const info = this._clientToHex(ev.clientX, ev.clientY);
+        const nextKey = info?.key ?? null;
+        if (nextKey !== this._lastHoverKey) {
+          this._lastHoverKey = nextKey;
+          this._drawHighlight();
+          this._activeTool.onHover?.(info, ev);
+        }
+      };
+      const onDomUp = (ev) => {
+        if (ev.button !== 0 || !this._clickStart) return;
+        const start = this._clickStart;
+        this._clickStart = null;
+        if (ev.target !== view) return;
+        if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) >= 7) return;
+        const info = this._clientToHex(ev.clientX, ev.clientY);
+        if (!info) return;
+
+        if ((ev.altKey || start.altKey) && game.user?.isGM && this._onQuickInspect) {
+          this._onQuickInspect(info, ev);
+          return;
+        }
+        if (this._activeTool && !this._activeTool.capturePointer) {
+          this._activeTool.onHexClick?.(info, ev);
+        }
+      };
+
+      view.addEventListener("pointerdown", onDomDown);
+      view.addEventListener("pointermove", onDomMove);
+      view.addEventListener("pointerup", onDomUp);
+      this._domViewHandlers = { view, onDomDown, onDomMove, onDomUp };
+    }
   }
 
   _unbindStageEvents() {
-    if (!this._boundPointerHandlers) return;
-    const { onDown, onMove, onUp } = this._boundPointerHandlers;
-    this.off("pointerdown", onDown);
-    if (canvas?.stage) {
-      canvas.stage.off("pointerdown", onDown);
-      canvas.stage.off("pointermove", onMove);
-      canvas.stage.off("pointerup", onUp);
-      canvas.stage.off("pointerupoutside", onUp);
+    if (this._boundPointerHandlers) {
+      const { onDown, onMove, onUp } = this._boundPointerHandlers;
+      this.off("pointerdown", onDown);
+      if (canvas?.stage) {
+        canvas.stage.off("pointerdown", onDown);
+        canvas.stage.off("pointermove", onMove);
+        canvas.stage.off("pointerup", onUp);
+        canvas.stage.off("pointerupoutside", onUp);
+      }
+      this._boundPointerHandlers = null;
     }
-    this._boundPointerHandlers = null;
+    if (this._domViewHandlers) {
+      const { view, onDomDown, onDomMove, onDomUp } = this._domViewHandlers;
+      view.removeEventListener("pointerdown", onDomDown);
+      view.removeEventListener("pointermove", onDomMove);
+      view.removeEventListener("pointerup", onDomUp);
+      this._domViewHandlers = null;
+    }
+    this._clickStart = null;
   }
 }

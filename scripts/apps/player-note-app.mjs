@@ -94,8 +94,7 @@ export class WestMarchesPlayerNoteApp extends ApplicationV2 {
     this.pickedHex = options.pickedHex ?? null;
   }
 
-  async _onFirstRender(context, options) {
-    await super._onFirstRender(context, options);
+  _installCanvasTool() {
     canvas?.westMarchesAtlas?.setToolHandler({
       capturePointer: true,
       onHexDown: (info) => {
@@ -108,6 +107,11 @@ export class WestMarchesPlayerNoteApp extends ApplicationV2 {
         this.render({ force: true });
       }
     });
+  }
+
+  async _onFirstRender(context, options) {
+    await super._onFirstRender(context, options);
+    this._installCanvasTool();
   }
 
   _onClose(options) {

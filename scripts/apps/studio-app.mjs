@@ -5,7 +5,8 @@
 import { DEFAULT_HEX_SIZE, MODULE_ID, computeOverworldDimensions, hexCenterPixel, worldAxialToOffset } from "../constants.mjs";
 import { bakeOverworldBackground } from "../generator/overworld-baker.mjs";
 import { syncWorldJournalsAndNotes } from "../generator/poi-gen.mjs";
-import { expandWorldData, generateWorldData } from "../generator/world-gen.mjs";
+import { expandWorldData, generateWorldData, reorganizeWorldBiomes } from "../generator/world-gen.mjs";
+import { WestMarchesBrushApp } from "./brush-hud.mjs";
 
 const { ApplicationV2 } = foundry.applications.api;
 
@@ -97,6 +98,14 @@ export class WestMarchesStudioApp extends ApplicationV2 {
             </select>
           </div>
         </div>
+        <div class="wma-field">
+          <label for="wma-climate">Climat &amp; Cohérence des Biomes</label>
+          <select id="wma-climate">
+            <option value="classic" selected>Classique D&amp;D — Grandes régions cohérentes (Recommandé)</option>
+            <option value="temperate">Tempéré Réaliste — Sans lave ni corruption</option>
+            <option value="exotic">Haute Fantaisie — Régions exotiques fréquentes</option>
+          </select>
+        </div>
         <button type="button" class="wma-btn wma-btn-primary" data-action="generateWorld">
           <i class="fa-solid fa-wand-magic-sparkles"></i> Générer la Carte West Marches
         </button>
@@ -109,6 +118,14 @@ export class WestMarchesStudioApp extends ApplicationV2 {
             Carte active : <strong>${foundry.utils.escapeHTML(activeScene.name)}</strong> (${world.cols} × ${world.rows} hexes &bull; Seed <code>${foundry.utils.escapeHTML(world.seed)}</code>).<br>
             Ajoute +6 rangées/colonnes depuis la même Seed sans toucher à vos lieux existants.
           </p>
+          <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px;">
+            <button type="button" class="wma-btn wma-btn-primary" data-action="openInspector">
+              <i class="fa-solid fa-magnifying-glass-location"></i> Ouvrir l'Inspecteur de Cases &amp; Pinceaux (Battlemaps)
+            </button>
+            <button type="button" class="wma-btn" data-action="reorganizeBiomes" title="Recalcule des régions cohérentes sur les cases non verrouillées en gardant vos POIs et l'exploration">
+              <i class="fa-solid fa-earth-europe"></i> Lisser / Régénérer des Biomes Cohérents (Garder Verrous 🔒)
+            </button>
+          </div>
           <div class="wma-expand-grid">
             <div></div>
             <button type="button" class="wma-btn" data-expand="north"><i class="fa-solid fa-arrow-up"></i> Nord (+6)</button>
@@ -148,12 +165,13 @@ export class WestMarchesStudioApp extends ApplicationV2 {
         const name = el.querySelector("#wma-region-name")?.value?.trim() || "Les Marches Sauvages";
         const seed = el.querySelector("#wma-seed")?.value?.trim() || randomSeedString();
         const preset = el.querySelector("#wma-preset")?.value || "frontier";
+        const climateStyle = el.querySelector("#wma-climate")?.value || "classic";
         const [cols, rows] = (el.querySelector("#wma-size")?.value || "25x19").split("x").map(Number);
         const poiDensity = Number(el.querySelector("#wma-poi-density")?.value || 1.0);
         const hubName = el.querySelector("#wma-hub-name")?.value?.trim() || "Bastion d'Avant-Garde";
 
         ui.notifications?.info("Génération de l'Atlas West Marches et cuisson de la carte...");
-        const state = generateWorldData({ seed, cols, rows, preset, poiDensity, hubName, hexSize: DEFAULT_HEX_SIZE });
+        const state = generateWorldData({ seed, cols, rows, preset, climateStyle, poiDensity, hubName, hexSize: DEFAULT_HEX_SIZE });
         const dims = computeOverworldDimensions(cols, rows, DEFAULT_HEX_SIZE);
         const folder = await ensureOverworldFolder();
 
@@ -312,5 +330,44 @@ export class WestMarchesStudioApp extends ApplicationV2 {
         }
       });
     }
+
+    el.querySelector('[data-action="openInspector"]')?.addEventListener("click", () => {
+      const existing = foundry.applications.instances.get("west-marches-brush-hud");
+      if (existing) {
+        existing.mode = "inspect";
+        existing.render({ force: true });
+        existing.bringToFront?.();
+      } else {
+        new WestMarchesBrushApp().render({ force: true });
+      }
+    });
+
+    el.querySelector('[data-action="reorganizeBiomes"]')?.addEventListener("click", async (ev) => {
+      const scene = canvas?.scene;
+      if (!scene?.getFlag(MODULE_ID, "isOverworld")) return;
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      try {
+        const climateStyle = el.querySelector("#wma-climate")?.value || "classic";
+        const oldState = {
+          world: scene.getFlag(MODULE_ID, "world"),
+          cells: scene.getFlag(MODULE_ID, "cells")
+        };
+        const { state, updatedCount } = reorganizeWorldBiomes(oldState, climateStyle);
+        await scene.update({
+          [`flags.${MODULE_ID}.world`]: state.world,
+          [`flags.${MODULE_ID}.cells`]: state.cells
+        });
+        await syncWorldJournalsAndNotes(scene, state);
+        await bakeOverworldBackground(scene);
+        canvas?.westMarchesAtlas?.refreshOverlay();
+        ui.notifications?.info(`Biomes réorganisés en grandes régions cohérentes (${updatedCount} cases lissées, POIs & verrous 🔒 conservés) !`);
+      } catch (err) {
+        console.error("West Marches Atlas | Biome reorganization error:", err);
+        ui.notifications?.error(`Erreur de lissage : ${err.message}`);
+      } finally {
+        btn.disabled = false;
+      }
+    });
   }
 }
