@@ -2,7 +2,7 @@
  * West Marches Atlas — World Generator & Hybrid +6 Chunk Expansion Studio (Foundry v14 ApplicationV2)
  */
 
-import { DEFAULT_HEX_SIZE, MODULE_ID, computeOverworldDimensions } from "../constants.mjs";
+import { DEFAULT_HEX_SIZE, MODULE_ID, computeOverworldDimensions, hexCenterPixel } from "../constants.mjs";
 import { bakeOverworldBackground } from "../generator/overworld-baker.mjs";
 import { syncWorldJournalsAndNotes } from "../generator/poi-gen.mjs";
 import { expandWorldData, generateWorldData } from "../generator/world-gen.mjs";
@@ -22,6 +22,53 @@ async function ensureOverworldFolder() {
     folder = await Folder.create({ name: "Atlas West Marches", type: "Scene", color: "#b45309", sorting: "a" });
   }
   return folder ?? null;
+}
+
+/**
+ * Create (or optionally recenter) a crisp 1x1 friendly Expedition Party token at the Bastion (0,0) hex.
+ */
+export async function ensureExpeditionPartyToken(scene, state, { recenter = false } = {}) {
+  if (!scene || !state?.world || !game.user?.isGM) return null;
+  const { hubOffset, hexSize } = state.world;
+  const fallbackCenter = hexCenterPixel(hubOffset.i, hubOffset.j, hexSize);
+  const topLeft = scene.grid?.getTopLeftPoint?.(hubOffset) ?? {
+    x: Math.round(fallbackCenter.x - hexSize * 0.5),
+    y: Math.round(fallbackCenter.y - (scene.grid?.sizeY ?? hexSize) * 0.5)
+  };
+  const x = Math.round(topLeft.x);
+  const y = Math.round(topLeft.y);
+
+  const existing = scene.tokens?.find((t) => t.getFlag(MODULE_ID, "isPartyToken"));
+  if (existing) {
+    if (recenter) {
+      await scene.updateEmbeddedDocuments("Token", [{ _id: existing.id, x, y }]);
+    }
+    return existing;
+  }
+
+  const levelId = scene.initialLevel?.id ?? scene.firstLevel?.id ?? Scene.metadata?.defaultLevelId ?? "defaultLevel0000";
+  const [created] = await scene.createEmbeddedDocuments("Token", [{
+    name: "Groupe d'Expédition",
+    x,
+    y,
+    width: 1,
+    height: 1,
+    level: levelId,
+    disposition: CONST.TOKEN_DISPOSITIONS.FRIENDLY,
+    actorLink: false,
+    texture: {
+      src: "icons/svg/direction.svg",
+      scaleX: 0.58,
+      scaleY: 0.58,
+      tint: "#fde68a"
+    },
+    flags: {
+      [MODULE_ID]: {
+        isPartyToken: true
+      }
+    }
+  }]);
+  return created ?? null;
 }
 
 export class WestMarchesStudioApp extends ApplicationV2 {
@@ -120,6 +167,9 @@ export class WestMarchesStudioApp extends ApplicationV2 {
             <button type="button" class="wma-btn" data-expand="south"><i class="fa-solid fa-arrow-down"></i> Sud (+6)</button>
             <div></div>
           </div>
+          <button type="button" class="wma-btn" data-action="spawnOrCenterParty" style="width:100%;margin-top:8px;">
+            <i class="fa-solid fa-location-crosshairs"></i> Placer / Recentrer Pion Groupe au Bastion (0, 0)
+          </button>
         ` : `
           <p class="wma-muted">Ouvrez ou générez d'abord une scène West Marches pour débloquer l'extension de chunks.</p>
         `}
@@ -185,6 +235,7 @@ export class WestMarchesStudioApp extends ApplicationV2 {
           flags: {
             [MODULE_ID]: {
               isOverworld: true,
+              gridSchemaVersion: 2,
               world: state.world,
               cells: state.cells
             }
@@ -193,6 +244,7 @@ export class WestMarchesStudioApp extends ApplicationV2 {
 
         await syncWorldJournalsAndNotes(scene, state);
         await bakeOverworldBackground(scene);
+        await ensureExpeditionPartyToken(scene, state, { recenter: true });
         await scene.view();
         ui.notifications?.info(`Atlas "${name}" créé (${Object.keys(state.cells).length} hexagones) !`);
         this.render({ force: true });
@@ -256,5 +308,14 @@ export class WestMarchesStudioApp extends ApplicationV2 {
         }
       });
     }
+
+    el.querySelector('[data-action="spawnOrCenterParty"]')?.addEventListener("click", async () => {
+      const scene = canvas?.scene;
+      if (!scene?.getFlag(MODULE_ID, "isOverworld")) return;
+      const world = scene.getFlag(MODULE_ID, "world");
+      if (!world) return;
+      await ensureExpeditionPartyToken(scene, { world, cells: scene.getFlag(MODULE_ID, "cells") }, { recenter: true });
+      ui.notifications?.info("Pion Groupe d'Expédition placé et centré sur le Bastion (0, 0) !");
+    });
   }
 }

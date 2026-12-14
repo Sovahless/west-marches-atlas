@@ -121,7 +121,8 @@ export function evaluateWorldTerrain(samplers, wq, wr, preset = "frontier", vari
 }
 
 /**
- * Trace downhill rivers from wet highlands to coasts/oceans (or swamp basins).
+ * Trace downhill rivers from wet highlands to coasts/oceans (or >=3-hex swamp basins).
+ * Builds candidate path before committing so short 1-2 hex dry-land stubs are discarded cleanly.
  */
 export function generateHydrology(cells, seedInt, targetKeys = null) {
   const keySet = targetKeys ? new Set(targetKeys) : null;
@@ -139,6 +140,10 @@ export function generateHydrology(cells, seedInt, targetKeys = null) {
   for (const startCell of candidates) {
     let cur = startCell;
     const visited = new Set([cellKey(cur.wq, cur.wr)]);
+    const steps = [];
+    let reachedWater = false;
+    let joinedRiver = false;
+
     for (let step = 0; step < 26; step++) {
       let bestDir = -1;
       let bestNext = null;
@@ -155,24 +160,109 @@ export function generateHydrology(cells, seedInt, targetKeys = null) {
         }
       }
 
-      if (!bestNext) {
-        // River pools into a swamp if no lower neighbor exists
-        if (step >= 2 && !cur.locked && !BIOMES[cur.biome]?.isWater && !cur.poi) {
-          cur.biome = "swamp";
-        }
+      if (!bestNext) break;
+
+      steps.push({ from: cur, to: bestNext, dir: bestDir, opp: oppositeDir(bestDir) });
+      if (BIOMES[bestNext.biome]?.isWater) {
+        reachedWater = true;
         break;
       }
-
-      const opp = oppositeDir(bestDir);
-      if (!cur.rivers.includes(bestDir)) cur.rivers.push(bestDir);
-      if (!bestNext.rivers.includes(opp)) bestNext.rivers.push(opp);
-
-      // Boost adjacent greenery unless ocean/desert rock
-      if (bestNext.biome === "desert" && !bestNext.locked) bestNext.biome = "plains";
-
-      if (BIOMES[bestNext.biome]?.isWater) break;
+      if (bestNext.rivers?.length) {
+        joinedRiver = true;
+        break;
+      }
       cur = bestNext;
       visited.add(cellKey(cur.wq, cur.wr));
+    }
+
+    if (!reachedWater && !joinedRiver && steps.length < 3) continue;
+
+    for (const { from, to, dir, opp } of steps) {
+      from.rivers = from.rivers || [];
+      to.rivers = to.rivers || [];
+      if (!from.rivers.includes(dir)) from.rivers.push(dir);
+      if (!to.rivers.includes(opp)) to.rivers.push(opp);
+      if (to.biome === "desert" && !to.locked) to.biome = "plains";
+    }
+
+    if (!reachedWater && !joinedRiver && steps.length >= 3) {
+      const endCell = steps[steps.length - 1].to;
+      if (!endCell.locked && !BIOMES[endCell.biome]?.isWater && !endCell.poi) {
+        endCell.biome = "swamp";
+      }
+    }
+  }
+}
+
+/**
+ * Enforce strict bidirectional edge symmetry on `roads` & `rivers` and prune dry-land orphan river stubs.
+ */
+export function sanitizeCellNetworks(cells, { pruneHalfEdges = true } = {}) {
+  const cleanProp = (prop) => {
+    for (const cell of Object.values(cells)) {
+      const arr = Array.isArray(cell[prop]) ? cell[prop] : [];
+      const seen = new Set();
+      cell[prop] = [];
+      for (const d of arr) {
+        if (Number.isInteger(d) && d >= 0 && d < 6 && !seen.has(d)) {
+          seen.add(d);
+          cell[prop].push(d);
+        }
+      }
+    }
+    for (const cell of Object.values(cells)) {
+      cell[prop] = cell[prop].filter((d) => {
+        const nKey = cellKey(cell.wq + HEX_DIRS[d].dq, cell.wr + HEX_DIRS[d].dr);
+        const nb = cells[nKey];
+        if (!nb) return false;
+        const opp = oppositeDir(d);
+        if (nb[prop].includes(opp)) return true;
+        if (pruneHalfEdges) return false;
+        nb[prop].push(opp);
+        return true;
+      });
+    }
+  };
+
+  cleanProp("roads");
+  cleanProp("rivers");
+
+  // Prune disconnected <3-edge dry-land river fragments; pool >=3-edge inland river ends into swamp if dry
+  const seenKeys = new Set();
+  for (const [startKey, startCell] of Object.entries(cells)) {
+    if (seenKeys.has(startKey) || !startCell.rivers?.length) continue;
+
+    const queue = [startKey];
+    const component = [];
+    let edgeDoubleCount = 0;
+    let touchesWaterOrSwamp = false;
+    seenKeys.add(startKey);
+
+    while (queue.length) {
+      const k = queue.shift();
+      const c = cells[k];
+      component.push(c);
+      if (BIOMES[c.biome]?.isWater || c.biome === "swamp") touchesWaterOrSwamp = true;
+      for (const d of c.rivers) {
+        edgeDoubleCount++;
+        const nKey = cellKey(c.wq + HEX_DIRS[d].dq, c.wr + HEX_DIRS[d].dr);
+        if (cells[nKey] && !seenKeys.has(nKey)) {
+          seenKeys.add(nKey);
+          queue.push(nKey);
+        }
+      }
+    }
+
+    const edgeCount = edgeDoubleCount / 2;
+    if (!touchesWaterOrSwamp) {
+      if (edgeCount < 3) {
+        for (const c of component) c.rivers = [];
+      } else {
+        const lowest = component
+          .filter((c) => !c.locked && !c.poi && !BIOMES[c.biome]?.isWater)
+          .sort((a, b) => (a.elevation ?? 0.5) - (b.elevation ?? 0.5))[0];
+        if (lowest) lowest.biome = "swamp";
+      }
     }
   }
 }
@@ -297,6 +387,7 @@ export function generateWorldData({
   generateHydrology(cells, samplers.baseSeed);
   assignPoisToCells(cells, samplers.baseSeed, poiDensity);
   generateRoads(cells);
+  sanitizeCellNetworks(cells);
 
   return {
     world: {
@@ -307,7 +398,8 @@ export function generateWorldData({
       poiDensity: Number(poiDensity) || 1.0,
       hubName: String(hubName || "Bastion d'Avant-Garde"),
       hexSize,
-      hubOffset
+      hubOffset,
+      gridSchemaVersion: 2
     },
     cells
   };
@@ -364,6 +456,7 @@ export function expandWorldData(state, direction) {
   if (newPoiKeys.length) {
     generateRoads(cells, new Set(newPoiKeys));
   }
+  sanitizeCellNetworks(cells);
 
   return {
     state: { world, cells },
@@ -393,11 +486,22 @@ export function regenerateLocalZone(state, centerQ, centerR, radius = 2, salt = 
   }
 
   if (unlockedKeys.length) {
-    generateHydrology(cells, samplers.baseSeed, unlockedKeys);
-    const newPois = assignPoisToCells(cells, samplers.baseSeed, world.poiDensity, unlockedKeys);
-    if (newPois.length) {
-      generateRoads(cells, new Set(newPois));
+    const unlockedSet = new Set(unlockedKeys);
+    // Strip edges from untouched neighbors pointing into regenerated cells before re-routing
+    for (const [k, cell] of Object.entries(cells)) {
+      if (unlockedSet.has(k)) continue;
+      for (const prop of ["roads", "rivers"]) {
+        if (!cell[prop]?.length) continue;
+        cell[prop] = cell[prop].filter((d) => {
+          const nKey = cellKey(cell.wq + HEX_DIRS[d].dq, cell.wr + HEX_DIRS[d].dr);
+          return !unlockedSet.has(nKey);
+        });
+      }
     }
+    generateHydrology(cells, samplers.baseSeed, unlockedKeys);
+    assignPoisToCells(cells, samplers.baseSeed, world.poiDensity, unlockedKeys);
+    generateRoads(cells);
+    sanitizeCellNetworks(cells);
   }
 
   return {

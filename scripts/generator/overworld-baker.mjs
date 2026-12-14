@@ -15,6 +15,8 @@ import {
   TWO_OVER_SQRT3,
   cellKey,
   hexCenterPixel,
+  hexEdgeMidpoint,
+  hexJunctionPoint,
   offsetToWorldAxial
 } from "../constants.mjs";
 import { iterateWorldGrid } from "./world-gen.mjs";
@@ -37,19 +39,13 @@ export async function loadImageCached(src) {
   return p;
 }
 
-function edgeMidpoint(cx, cy, size, dirIdx) {
-  const rad = (HEX_DIRS[dirIdx].angleDeg * Math.PI) / 180;
-  // Pointy-top apothem (center to edge midpoint) is size / 2!
-  const r = size * 0.5;
-  return {
-    x: cx + Math.cos(rad) * r,
-    y: cy + Math.sin(rad) * r
-  };
-}
-
-function strokeNetworkLines(ctx, dirs, cx, cy, size, isRiver) {
+function strokeNetworkLines(ctx, dirs, cx, cy, cell, size, isRiver) {
   if (!dirs || !dirs.length) return;
-  const pts = dirs.map((d) => edgeMidpoint(cx, cy, size, d));
+  const uniqueDirs = Array.from(new Set(dirs)).filter((d) => d >= 0 && d < 6).sort((a, b) => a - b);
+  if (!uniqueDirs.length) return;
+
+  const pts = uniqueDirs.map((d) => hexEdgeMidpoint(cx, cy, size, d));
+  const j = hexJunctionPoint(cx, cy, cell.wq, cell.wr, size, Boolean(cell.poi), isRiver ? 31 : 7);
 
   ctx.save();
   ctx.lineCap = "round";
@@ -60,18 +56,30 @@ function strokeNetworkLines(ctx, dirs, cx, cy, size, isRiver) {
     ctx.lineWidth = width;
     ctx.beginPath();
     if (pts.length === 1) {
+      const mx = (pts[0].x + j.x) * 0.5 + (j.y - pts[0].y) * 0.14;
+      const my = (pts[0].y + j.y) * 0.5 + (pts[0].x - j.x) * 0.14;
       ctx.moveTo(pts[0].x, pts[0].y);
-      ctx.lineTo(cx, cy);
+      ctx.quadraticCurveTo(mx, my, j.x, j.y);
     } else if (pts.length === 2) {
       ctx.moveTo(pts[0].x, pts[0].y);
-      ctx.quadraticCurveTo(cx, cy, pts[1].x, pts[1].y);
+      ctx.quadraticCurveTo(j.x, j.y, pts[1].x, pts[1].y);
     } else {
       for (const p of pts) {
+        const mx = (p.x + j.x) * 0.5;
+        const my = (p.y + j.y) * 0.5;
         ctx.moveTo(p.x, p.y);
-        ctx.lineTo(cx, cy);
+        ctx.quadraticCurveTo(mx, my, j.x, j.y);
       }
     }
     ctx.stroke();
+
+    // Subtle river spring/confluence pool when a single-branch river terminates inside a land hex
+    if (isRiver && pts.length === 1 && !cell.poi) {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(j.x, j.y, width * 0.62, 0, Math.PI * 2);
+      ctx.fill();
+    }
   };
 
   if (isRiver) {
@@ -156,8 +164,8 @@ export async function bakeOverworldBackground(scene) {
   // Pass 2: Rivers & Roads strictly on EXPLORED hexes
   for (const { cell, center } of entries) {
     if (!cell.explored) continue;
-    if (cell.rivers?.length) strokeNetworkLines(ctx, cell.rivers, center.x, center.y, hexSize, true);
-    if (cell.roads?.length) strokeNetworkLines(ctx, cell.roads, center.x, center.y, hexSize, false);
+    if (cell.rivers?.length) strokeNetworkLines(ctx, cell.rivers, center.x, center.y, cell, hexSize, true);
+    if (cell.roads?.length) strokeNetworkLines(ctx, cell.roads, center.x, center.y, cell, hexSize, false);
   }
 
   // Pass 3: POI Cartographer Medallion Stamps strictly on EXPLORED hexes
@@ -167,8 +175,8 @@ export async function bakeOverworldBackground(scene) {
     if (!iconSrc) continue;
     const iconImg = await loadImageCached(iconSrc).catch(() => null);
     if (iconImg) {
-      const iconSize = hexSize * 0.44;
-      ctx.drawImage(iconImg, center.x - iconSize * 0.5, center.y - iconSize * 0.62, iconSize, iconSize);
+      const iconSize = hexSize * 0.40;
+      ctx.drawImage(iconImg, center.x - iconSize * 0.5, center.y - hexSize * 0.04 - iconSize * 0.5, iconSize, iconSize);
     }
   }
 

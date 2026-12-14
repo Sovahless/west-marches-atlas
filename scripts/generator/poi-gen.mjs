@@ -189,9 +189,9 @@ export async function syncWorldJournalsAndNotes(scene, state) {
     const off = worldAxialToOffset(cell.wq, cell.wr, world.hubOffset);
     if (off.i < 1 || off.i > world.rows || off.j < 1 || off.j > world.cols) continue;
 
-    // Place Note pin slightly below hex center so it doesn't cover the medallion stamp
+    // Place a discreet 32px Journal book badge at the bottom-right corner so it never duplicates the baked medallion
     const center = hexCenterPixel(off.i, off.j, world.hexSize);
-    const pinPos = { x: Math.round(center.x), y: Math.round(center.y + world.hexSize * 0.24) };
+    const pinPos = { x: Math.round(center.x + world.hexSize * 0.23), y: Math.round(center.y + world.hexSize * 0.22) };
 
     // 1. JournalEntry sync
     let journal = poi.journalId ? game.journal?.get(poi.journalId) : null;
@@ -225,14 +225,12 @@ export async function syncWorldJournalsAndNotes(scene, state) {
       }
     }
 
-    // 2. Scene NoteDocument sync (note: NoteDocument in Foundry v14 uses `hidden` to hide from players, NOT ownership)
-    const desiredGlobalKey = cell.explored ? key : null;
-    const desiredIcon = poiDef.icon;
+    // 2. Scene NoteDocument sync (undiscovered POIs remain hidden until cell.explored becomes true)
+    const desiredIcon = "icons/svg/book.svg";
+    const desiredIconSize = 32;
     const existingNote = poi.noteId ? scene.notes?.get(poi.noteId) : null;
 
     if (!existingNote) {
-      // Only create NoteDocument once explored (or create with invisible/GM state via Journal page ownership + Note texture/text)
-      // Note: Foundry v14 NoteDocument does not have a `hidden` schema field unless tested; let's check by only pinning discovered POIs on scene.notes, and keeping undiscovered POIs hidden until cell.explored becomes true!
       if (cell.explored) {
         noteCreates.push({
           _cellKey: key,
@@ -240,10 +238,10 @@ export async function syncWorldJournalsAndNotes(scene, state) {
           pageId: journal.pages.find((p) => p.name === "Notes des Explorateurs")?.id ?? null,
           x: pinPos.x,
           y: pinPos.y,
-          iconSize: 42,
+          iconSize: desiredIconSize,
           text: poi.name,
           texture: { src: desiredIcon, anchorX: 0.5, anchorY: 0.5, fit: "contain" },
-          fontSize: 22,
+          fontSize: 18,
           textColor: "#fef3c7",
           textAnchor: CONST.TEXT_ANCHOR_POINTS.BOTTOM,
           flags: { "west-marches-atlas": { cellKey: key, kind: "poi" } }
@@ -253,11 +251,18 @@ export async function syncWorldJournalsAndNotes(scene, state) {
       await scene.deleteEmbeddedDocuments("Note", [existingNote.id]).catch(() => {});
       poi.noteId = null;
       flagsDirty = true;
-    } else if (existingNote.x !== pinPos.x || existingNote.y !== pinPos.y || existingNote.text !== poi.name) {
+    } else if (
+      existingNote.x !== pinPos.x ||
+      existingNote.y !== pinPos.y ||
+      existingNote.text !== poi.name ||
+      existingNote.iconSize !== desiredIconSize ||
+      existingNote.texture?.src !== desiredIcon
+    ) {
       noteUpdates.push({
         _id: existingNote.id,
         x: pinPos.x,
         y: pinPos.y,
+        iconSize: desiredIconSize,
         text: poi.name,
         "texture.src": desiredIcon
       });

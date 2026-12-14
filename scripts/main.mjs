@@ -13,12 +13,15 @@ import {
   POIS,
   SOCKET_NAME,
   cellKey,
-  offsetToWorldAxial
+  hexCenterPixel,
+  offsetToWorldAxial,
+  pixelToOffsetOddR,
+  worldAxialToOffset
 } from "./constants.mjs";
 import { generateHexBattlemap } from "./generator/battlemap-gen.mjs";
 import { bakeOverworldBackground } from "./generator/overworld-baker.mjs";
 import { syncWorldJournalsAndNotes } from "./generator/poi-gen.mjs";
-import { expandWorldData, generateWorldData } from "./generator/world-gen.mjs";
+import { expandWorldData, generateWorldData, sanitizeCellNetworks } from "./generator/world-gen.mjs";
 
 function isResponsibleGM() {
   if (!game?.user?.isGM) return false;
@@ -133,7 +136,102 @@ Hooks.once("init", () => {
   });
 });
 
-Hooks.once("ready", () => {
+async function migrateExistingOverworldScenes() {
+  if (!isResponsibleGM()) return;
+  let migrated = 0;
+
+  for (const scene of game.scenes ?? []) {
+    if (!scene.getFlag(MODULE_ID, "isOverworld")) continue;
+    const rawWorld = scene.getFlag(MODULE_ID, "world");
+    const rawCells = scene.getFlag(MODULE_ID, "cells");
+    if (!rawWorld || !rawCells) continue;
+
+    const flagVer = scene.getFlag(MODULE_ID, "gridSchemaVersion");
+    if (flagVer === 2 && rawWorld.gridSchemaVersion === 2) continue;
+
+    const world = foundry.utils.deepClone(rawWorld);
+    const cells = foundry.utils.deepClone(rawCells);
+    world.gridSchemaVersion = 2;
+    sanitizeCellNetworks(cells);
+
+    await scene.update({
+      [`flags.${MODULE_ID}.gridSchemaVersion`]: 2,
+      [`flags.${MODULE_ID}.world`]: world,
+      [`flags.${MODULE_ID}.cells`]: cells
+    });
+
+    await syncWorldJournalsAndNotes(scene, { world, cells });
+
+    // Re-align shared player expedition notes to true HEXODDR coordinates
+    const noteUpdates = [];
+    for (const note of scene.notes ?? []) {
+      const nFlags = note.flags?.[MODULE_ID];
+      if (nFlags?.kind === "playerNote" && Number.isFinite(nFlags.wq) && Number.isFinite(nFlags.wr)) {
+        const off = worldAxialToOffset(nFlags.wq, nFlags.wr, world.hubOffset);
+        const center = hexCenterPixel(off.i, off.j, world.hexSize);
+        noteUpdates.push({
+          _id: note.id,
+          x: Math.round(center.x),
+          y: Math.round(center.y - world.hexSize * 0.22)
+        });
+      }
+    }
+    if (noteUpdates.length) {
+      await scene.updateEmbeddedDocuments("Note", noteUpdates).catch(() => {});
+    }
+
+    // Snap any existing tokens cleanly onto true HEXODDR centers
+    const tokenUpdates = [];
+    for (const tokenDoc of scene.tokens ?? []) {
+      const snapped = tokenDoc.getSnappedPosition?.({ x: tokenDoc.x, y: tokenDoc.y });
+      if (snapped && (Math.round(snapped.x) !== Math.round(tokenDoc.x) || Math.round(snapped.y) !== Math.round(tokenDoc.y))) {
+        tokenUpdates.push({ _id: tokenDoc.id, x: Math.round(snapped.x), y: Math.round(snapped.y) });
+      }
+    }
+    if (tokenUpdates.length) {
+      await scene.updateEmbeddedDocuments("Token", tokenUpdates).catch(() => {});
+    }
+
+    await bakeOverworldBackground(scene);
+    if (canvas?.scene?.id === scene.id) {
+      canvas?.westMarchesAtlas?.refreshOverlay();
+    }
+    migrated++;
+  }
+
+  if (migrated > 0) {
+    ui.notifications?.info(`West Marches Atlas v1.0.2 : ${migrated} carte(s) réalignée(s) et re-cuite(s) sur la grille HEXODDR !`);
+  }
+}
+
+async function handlePartyTokenReveal(tokenDoc, changes = {}) {
+  if (!isResponsibleGM()) return;
+  const scene = tokenDoc?.parent;
+  if (!scene?.getFlag(MODULE_ID, "isOverworld")) return;
+  if (!game.settings.get(MODULE_ID, "autoRevealOnMove")) return;
+
+  const actor = tokenDoc.actor;
+  const isPartyToken = Boolean(actor?.hasPlayerOwner || tokenDoc.getFlag(MODULE_ID, "isPartyToken"));
+  if (!isPartyToken) return;
+
+  const world = scene.getFlag(MODULE_ID, "world");
+  if (!world) return;
+
+  const tx = changes.x ?? tokenDoc.x;
+  const ty = changes.y ?? tokenDoc.y;
+  const center = tokenDoc.getCenterPoint?.({ x: tx, y: ty }) ?? {
+    x: tx + (tokenDoc.width ?? 1) * (scene.grid?.sizeX ?? world.hexSize) * 0.5,
+    y: ty + (tokenDoc.height ?? 1) * (scene.grid?.sizeY ?? world.hexSize) * 0.5
+  };
+  const off = scene.grid?.getOffset?.(center) ?? pixelToOffsetOddR(center.x, center.y, world.hexSize);
+  if (!off || off.i < 1 || off.i > world.rows || off.j < 1 || off.j > world.cols) return;
+
+  const { wq, wr } = offsetToWorldAxial(off.i, off.j, world.hubOffset);
+  const includeNeighbors = Boolean(game.settings.get(MODULE_ID, "revealNeighbors"));
+  await revealHexAndNotify(scene, wq, wr, includeNeighbors);
+}
+
+Hooks.once("ready", async () => {
   console.log("West Marches Atlas | Ready!");
 
   game.socket?.on(SOCKET_NAME, async (msg) => {
@@ -154,6 +252,10 @@ Hooks.once("ready", () => {
       openBrushHud: () => toggleApp(WestMarchesBrushApp, "west-marches-brush-hud")
     };
   }
+
+  await migrateExistingOverworldScenes().catch((err) => {
+    console.error("West Marches Atlas | Migration error:", err);
+  });
 });
 
 // Add Scene Controls tools (Foundry v14 Record<string, SceneControl> shape)
@@ -226,30 +328,14 @@ Hooks.on("renderSceneDirectory", (_app, html) => {
   headerActions.appendChild(btn);
 });
 
-// Auto-reveal hex when a player-owned token moves onto an unexplored hex on an Overworld scene
+// Auto-reveal hex when a player-owned or expedition token is placed or moved onto an Overworld hex
+Hooks.on("createToken", async (tokenDoc) => {
+  await handlePartyTokenReveal(tokenDoc);
+});
+
 Hooks.on("updateToken", async (tokenDoc, changes) => {
-  if (!isResponsibleGM()) return;
   if (!("x" in changes) && !("y" in changes)) return;
-
-  const scene = tokenDoc?.parent;
-  if (!scene?.getFlag(MODULE_ID, "isOverworld")) return;
-  if (!game.settings.get(MODULE_ID, "autoRevealOnMove")) return;
-
-  const actor = tokenDoc.actor;
-  const isPartyToken = Boolean(actor?.hasPlayerOwner || tokenDoc.getFlag(MODULE_ID, "isPartyToken"));
-  if (!isPartyToken) return;
-
-  const world = scene.getFlag(MODULE_ID, "world");
-  if (!world) return;
-
-  const cx = (changes.x ?? tokenDoc.x) + ((tokenDoc.width ?? 1) * world.hexSize * 0.5);
-  const cy = (changes.y ?? tokenDoc.y) + ((tokenDoc.height ?? 1) * world.hexSize * 0.5);
-  const off = scene.grid?.getOffset?.({ x: cx, y: cy });
-  if (!off || off.i < 1 || off.i > world.rows || off.j < 1 || off.j > world.cols) return;
-
-  const { wq, wr } = offsetToWorldAxial(off.i, off.j, world.hubOffset);
-  const includeNeighbors = Boolean(game.settings.get(MODULE_ID, "revealNeighbors"));
-  await revealHexAndNotify(scene, wq, wr, includeNeighbors);
+  await handlePartyTokenReveal(tokenDoc, changes);
 });
 
 // Refresh overlay when Scene flags update across connected clients

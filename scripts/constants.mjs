@@ -7,8 +7,8 @@
  *   - offsetToCube(i, j): r = i, q = j - ((i - (i & 1)) >> 1), s = -q - r
  *   - cubeToOffset(q, r): i = r, j = q + ((r - (r & 1)) >> 1)
  *   - getCenterPoint(i, j):
- *       even = ((i + 1) % 2 === 0)  // odd row index i (1,3,5...) shifts right by +0.5*sizeX
- *       x = (j + (even ? 0 : 0.5)) * size
+ *       isOddRow = (i & 1) !== 0  // odd row index i (1,3,5...) shifts right by +0.5*sizeX
+ *       x = (j + (isOddRow ? 0.5 : 0)) * size
  *       y = (2 / Math.sqrt(3)) * (0.75 * i + 0.5) * size
  */
 
@@ -246,10 +246,32 @@ export function cubeToOffsetOddR(q, r) {
 }
 
 export function hexCenterPixel(i, j, size = DEFAULT_HEX_SIZE) {
-  const odd = (i + 1) % 2 === 0;
+  const isOddRow = (i & 1) !== 0;
   return {
-    x: (j + (odd ? 0 : 0.5)) * size,
+    x: (j + (isOddRow ? 0.5 : 0)) * size,
     y: TWO_OVER_SQRT3 * (0.75 * i + 0.5) * size
+  };
+}
+
+export function hexEdgeMidpoint(cx, cy, size, dirIdx) {
+  const rad = (HEX_DIRS[dirIdx].angleDeg * Math.PI) / 180;
+  const r = size * 0.5;
+  return {
+    x: cx + Math.cos(rad) * r,
+    y: cy + Math.sin(rad) * r
+  };
+}
+
+export function hexJunctionPoint(cx, cy, wq, wr, size, hasPoi = false, salt = 0) {
+  if (hasPoi) return { x: cx, y: cy };
+  let h = (Math.imul(wq | 0, 374761393) ^ Math.imul(wr | 0, 668265263) ^ Math.imul(salt | 0, 2147483647)) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+  const u1 = ((h & 0xffff) / 65535) * 2 - 1;
+  const u2 = (((h >>> 16) & 0xffff) / 65535) * 2 - 1;
+  const jitter = size * 0.14;
+  return {
+    x: cx + u1 * jitter,
+    y: cy + u2 * jitter
   };
 }
 
@@ -289,30 +311,27 @@ export function offsetToWorldAxial(i, j, hubOffset) {
 }
 
 /**
- * Exact pointy-top pixel -> HEXODDR offset rounding (independent of Foundry canvas being drawn).
+ * Exact pointy-top pixel -> HEXODDR offset rounding (matches Foundry v14 HexagonalGrid#pointToCube + cubeRound + cubeToOffset).
  */
 export function pixelToOffsetOddR(x, y, size = DEFAULT_HEX_SIZE) {
-  const qf = ((SQRT3 / 3) * x - (1 / 3) * (y - TWO_OVER_SQRT3 * 0.5 * size)) / (size / SQRT3) - 0.5;
-  // Use cube fractional rounding directly aligned with hexCenterPixel
-  const sizeY = size * TWO_OVER_SQRT3;
-  const approxI = Math.round((y / (0.75 * sizeY)) - 0.5);
-  let best = null;
-  let bestD2 = Infinity;
-  for (let i = approxI - 2; i <= approxI + 2; i++) {
-    const odd = (i + 1) % 2 === 0;
-    const approxJ = Math.round(x / size - (odd ? 0 : 0.5));
-    for (let j = approxJ - 2; j <= approxJ + 2; j++) {
-      const c = hexCenterPixel(i, j, size);
-      const dx = x - c.x;
-      const dy = y - c.y;
-      const d2 = dx * dx + dy * dy;
-      if (d2 < bestD2) {
-        bestD2 = d2;
-        best = { i, j };
-      }
-    }
-  }
-  return best ?? { i: Math.round(qf), j: 0 };
+  const xs = x / size;
+  const ys = y / size;
+  const r = TWO_OVER_SQRT3 * ys - (2 / 3);
+  const q = -0.5 * r + xs;
+  const s = -q - r;
+
+  let iq = Math.round(q);
+  let ir = Math.round(r);
+  let is = Math.round(s);
+  const dq = Math.abs(iq - q);
+  const dr = Math.abs(ir - r);
+  const ds = Math.abs(is - s);
+
+  if (dq > dr && dq > ds) iq = -ir - is;
+  else if (dr > ds) ir = -iq - is;
+  else is = -iq - ir;
+
+  return cubeToOffsetOddR(iq | 0, ir | 0);
 }
 
 export function oppositeDir(dirIdx) {

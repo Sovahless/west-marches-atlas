@@ -16,6 +16,8 @@ import {
   TWO_OVER_SQRT3,
   cellKey,
   hexCenterPixel,
+  hexEdgeMidpoint,
+  hexJunctionPoint,
   hexVertices,
   offsetToWorldAxial,
   pixelToOffsetOddR,
@@ -142,27 +144,50 @@ export class WestMarchesOverlayLayer extends foundry.canvas.layers.CanvasLayer {
         sprite.alpha = 0.58;
         this.xrayContainer.addChild(sprite);
 
-        // Draw hidden rivers & roads faintly
-        const drawNet = (g, dirs, color, width) => {
-          if (!dirs?.length) return;
-          g.lineStyle(width, color, 0.72);
-          for (const d of dirs) {
-            const rad = (HEX_DIRS[d].angleDeg * Math.PI) / 180;
-            g.moveTo(center.x, center.y);
-            g.lineTo(center.x + Math.cos(rad) * (hexSize * 0.5), center.y + Math.sin(rad) * (hexSize * 0.5));
-          }
+        // Draw hidden rivers & roads with matching organic curves & dark cartographic outline
+        const drawNet = (g, dirs, c, outlineColor, fillColor, outlineW, fillW, isRiver) => {
+          const uniqueDirs = Array.from(new Set(dirs || [])).filter((d) => d >= 0 && d < 6).sort((a, b) => a - b);
+          if (!uniqueDirs.length) return;
+          const pts = uniqueDirs.map((d) => hexEdgeMidpoint(center.x, center.y, hexSize, d));
+          const j = hexJunctionPoint(center.x, center.y, c.wq, c.wr, hexSize, Boolean(c.poi), isRiver ? 31 : 7);
+
+          const tracePass = (width, color) => {
+            g.lineStyle({ width, color, alpha: 0.78, cap: PIXI.LINE_CAP.ROUND, join: PIXI.LINE_JOIN.ROUND });
+            if (pts.length === 1) {
+              const mx = (pts[0].x + j.x) * 0.5 + (j.y - pts[0].y) * 0.14;
+              const my = (pts[0].y + j.y) * 0.5 + (pts[0].x - j.x) * 0.14;
+              g.moveTo(pts[0].x, pts[0].y);
+              g.quadraticCurveTo(mx, my, j.x, j.y);
+            } else if (pts.length === 2) {
+              g.moveTo(pts[0].x, pts[0].y);
+              g.quadraticCurveTo(j.x, j.y, pts[1].x, pts[1].y);
+            } else {
+              for (const p of pts) {
+                g.moveTo(p.x, p.y);
+                g.quadraticCurveTo((p.x + j.x) * 0.5, (p.y + j.y) * 0.5, j.x, j.y);
+              }
+            }
+            if (isRiver && pts.length === 1 && !c.poi) {
+              g.lineStyle(0);
+              g.beginFill(color, 0.78);
+              g.drawCircle(j.x, j.y, width * 0.62);
+              g.endFill();
+            }
+          };
+          tracePass(outlineW, outlineColor);
+          tracePass(fillW, fillColor);
         };
-        drawNet(riverNet, cell.rivers, 0x38bdf8, 8);
-        drawNet(roadNet, cell.roads, 0xfbbf24, 5);
+        drawNet(riverNet, cell.rivers, cell, 0x0f172a, 0x38bdf8, 11, 7, true);
+        drawNet(roadNet, cell.roads, cell, 0x1c1917, 0xd6b07a, 8, 5, false);
 
         if (cell.poi) {
           const icon = POIS[cell.poi.type]?.icon;
           if (icon) {
             const pSprite = PIXI.Sprite.from(icon);
             pSprite.anchor.set(0.5, 0.5);
-            pSprite.position.set(center.x, center.y - hexSize * 0.08);
-            pSprite.width = hexSize * 0.4;
-            pSprite.height = hexSize * 0.4;
+            pSprite.position.set(center.x, center.y - hexSize * 0.04);
+            pSprite.width = hexSize * 0.40;
+            pSprite.height = hexSize * 0.40;
             pSprite.alpha = 0.78;
             this.xrayContainer.addChild(pSprite);
           }
