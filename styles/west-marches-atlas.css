@@ -401,4 +401,333 @@
   .wma-details[open] summary {
     margin-bottom: 8px;
   }
+
+  .wma-dir-btn {
+    flex: 1 0 auto;
+    border-color: rgba(212, 175, 55, 0.55);
+    background: rgba(180, 83, 9, 0.25);
+    color: #fef3c7;
+  }
+
+  /* Bastion Board (Rumors, Expeditions & Guild Roster) */
+  .wma-bastion-board .window-content {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .wma-board-nav {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    margin-bottom: 10px;
+    flex-shrink: 0;
+  }
+
+  .wma-board-tab {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(0, 0, 0, 0.36);
+    color: #cbd5e1;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 140ms ease, border-color 140ms ease;
+  }
+
+  .wma-board-tab:hover {
+    background: rgba(212, 175, 55, 0.14);
+    border-color: rgba(212, 175, 55, 0.45);
+  }
+
+  .wma-board-tab.is-active {
+    background: linear-gradient(135deg, rgba(180, 83, 9, 0.48), rgba(217, 119, 6, 0.32));
+    border-color: #facc15;
+    color: #fef3c7;
+  }
+
+  .wma-tab-count {
+    font-size: 10.5px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.45);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+  }
+
+  .wma-board-body {
+    flex: 1;
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+
+  .wma-board-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .wma-filter-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .wma-filter-group .wma-btn {
+    font-size: 11px;
+    padding: 4px 8px;
+  }
+
+  .wma-board-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .wma-board-card {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(212, 175, 55, 0.28);
+    border-radius: 7px;
+    padding: 10px 12px;
+  }
+
+  .wma-board-card.is-dimmed {
+    opacity: 0.72;
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+
+  .wma-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 6px;
+  }
+
+  .wma-card-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 800;
+    color: #fef3c7;
+    border: none;
+  }
+
+  .wma-card-hint {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: #fde68a;
+    background: rgba(234, 179, 8, 0.1);
+    border: 1px solid rgba(234, 179, 8, 0.24);
+    border-radius: 5px;
+    padding: 4px 8px;
+    margin-bottom: 6px;
+  }
+
+  .wma-rumor-quote {
+    margin: 0 0 8px 0;
+    padding: 6px 10px;
+    border-left: 3px solid #eab308;
+    background: rgba(0, 0, 0, 0.28);
+    border-radius: 0 5px 5px 0;
+    font-style: italic;
+    color: #f5efe2;
+  }
+
+  .wma-card-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+  }
+
+  .wma-card-actions .wma-btn {
+    font-size: 11px;
+    padding: 4px 8px;
+  }
+
+  .wma-inline-select {
+    font-size: 11px !important;
+    padding: 3px 6px !important;
+  }
+
+  .wma-signup-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+
+  .wma-signup-chip {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 7px;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.36);
+    border: 1px solid rgba(212, 175, 55, 0.3);
+  }
+
+  .wma-signup-chip img {
+    width: 30px;
+    height: 30px;
+    border-radius: 4px;
+    object-fit: cover;
+  }
+
+  .wma-chip-meta {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.15;
+    font-size: 11px;
+  }
+
+  .wma-chip-meta span {
+    font-size: 10px;
+    color: #a8a29e;
+  }
+
+  .wma-chip-remove {
+    background: transparent;
+    border: none;
+    color: #fca5a5;
+    cursor: pointer;
+    padding: 2px 4px;
+    font-size: 11px;
+  }
+
+  .wma-exp-signup-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 4px;
+  }
+
+  .wma-report-box {
+    margin-top: 8px;
+    padding: 7px 10px;
+    border-radius: 5px;
+    background: rgba(15, 23, 42, 0.45);
+    border: 1px solid rgba(250, 204, 21, 0.25);
+  }
+
+  .wma-report-editor {
+    margin-top: 8px;
+    padding: 8px;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.35);
+    border: 1px solid rgba(212, 175, 55, 0.3);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .wma-member-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .wma-member-card {
+    display: flex;
+    flex-direction: column;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(212, 175, 55, 0.28);
+    border-radius: 7px;
+    padding: 10px;
+  }
+
+  .wma-member-card.is-fallen {
+    border-color: rgba(248, 113, 113, 0.45);
+    background: rgba(69, 10, 10, 0.22);
+  }
+
+  .wma-member-card.is-hidden-member {
+    opacity: 0.65;
+    border-style: dashed;
+  }
+
+  .wma-member-top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .wma-member-avatar {
+    width: 56px;
+    height: 56px;
+    border-radius: 7px;
+    border: 1.5px solid rgba(250, 204, 21, 0.55);
+    object-fit: cover;
+    flex-shrink: 0;
+  }
+
+  .wma-member-name {
+    font-size: 13.5px;
+    font-weight: 800;
+    color: #fef3c7;
+    line-height: 1.2;
+  }
+
+  .wma-member-title {
+    font-weight: 600;
+    color: #fbbf24;
+    font-size: 11.5px;
+  }
+
+  .wma-member-sub {
+    font-size: 11px;
+    color: #d6d3d1;
+    margin-top: 2px;
+  }
+
+  .wma-owner-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 3px;
+  }
+
+  .wma-owner-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10.5px;
+    color: #e7e5e4;
+    background: rgba(0, 0, 0, 0.35);
+    padding: 1px 6px;
+    border-radius: 999px;
+  }
+
+  .wma-owner-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+
+  .wma-member-bio {
+    font-size: 11.5px;
+    color: #e5e7eb;
+    margin: 4px 0 6px 0;
+    line-height: 1.35;
+  }
+
+  .wma-empty-state {
+    padding: 22px 14px;
+    text-align: center;
+    color: #a8a29e;
+    border: 1px dashed rgba(212, 175, 55, 0.3);
+    border-radius: 7px;
+    background: rgba(0, 0, 0, 0.2);
+  }
 }

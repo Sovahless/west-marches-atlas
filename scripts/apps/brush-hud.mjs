@@ -18,12 +18,20 @@ import {
   traceHexLine,
   worldAxialToOffset
 } from "../constants.mjs";
+import {
+  computeRumorDirectionHint,
+  computeTargetHash,
+  dispatchBastionAction,
+  hasPublishedRumorForHex
+} from "../bastion-board-store.mjs";
 import { generateHexBattlemap } from "../generator/battlemap-gen.mjs";
 import { bakeOverworldBackground } from "../generator/overworld-baker.mjs";
 import { ensurePoiJournal, makePoiRecord, syncWorldJournalsAndNotes } from "../generator/poi-gen.mjs";
+import { getAtlasMeta } from "../generator/region-manager.mjs";
 import { regenerateLocalZone } from "../generator/world-gen.mjs";
+import { openBastionBoard } from "./bastion-board-app.mjs";
 
-const { ApplicationV2 } = foundry.applications.api;
+const { ApplicationV2, DialogV2 } = foundry.applications.api;
 
 export class WestMarchesBrushApp extends ApplicationV2 {
   static DEFAULT_OPTIONS = {
@@ -395,15 +403,22 @@ export class WestMarchesBrushApp extends ApplicationV2 {
             ${neighborButtons}
           </div>
 
-          ${cell.poi ? `
-            <div style="background:rgba(0,0,0,0.32);border-radius:5px;padding:7px 9px;margin-bottom:8px;border-left:3px solid #eab308;">
-              <div style="font-weight:700;color:#fde047;">${foundry.utils.escapeHTML(cell.poi.name)}</div>
-              <div class="wma-muted">${foundry.utils.escapeHTML(pDef?.label || "")} &bull; ${foundry.utils.escapeHTML(cell.poi.dangerTier || "")}</div>
-              <div style="display:flex;gap:6px;margin-top:6px;">
-                <button type="button" class="wma-btn" data-action="openPoiJournal" style="flex:1;"><i class="fa-solid fa-book-open"></i> Ouvrir Journal</button>
+          ${cell.poi ? (() => {
+            const atlasMeta = getAtlasMeta(scene);
+            const rumorPublished = hasPublishedRumorForHex(atlasMeta?.atlasId, cell.wq, cell.wr);
+            return `
+              <div style="background:rgba(0,0,0,0.32);border-radius:5px;padding:7px 9px;margin-bottom:8px;border-left:3px solid #eab308;">
+                <div style="font-weight:700;color:#fde047;">${foundry.utils.escapeHTML(cell.poi.name)}</div>
+                <div class="wma-muted">${foundry.utils.escapeHTML(pDef?.label || "")} &bull; ${foundry.utils.escapeHTML(cell.poi.dangerTier || "")}</div>
+                <div style="display:flex;gap:6px;margin-top:6px;">
+                  <button type="button" class="wma-btn" data-action="openPoiJournal" style="flex:1;"><i class="fa-solid fa-book-open"></i> Ouvrir Journal</button>
+                  <button type="button" class="wma-btn ${rumorPublished ? "is-active" : ""}" data-action="publishPoiRumor" style="flex:1;" title="Publier cette rumeur sur le Tableau de la Taverne sans révéler les coordonnées exactes">
+                    <i class="fa-solid fa-beer-mug-empty"></i> ${rumorPublished ? "Taverne ✔" : "Diffuser Rumeur"}
+                  </button>
+                </div>
               </div>
-            </div>
-          ` : `<p class="wma-muted">Aucun Point d'Intérêt sur cet hexagone.</p>`}
+            `;
+          })() : `<p class="wma-muted">Aucun Point d'Intérêt sur cet hexagone.</p>`}
 
           <button type="button" class="wma-btn wma-btn-primary" data-action="generateBattlemap">
             <i class="fa-solid fa-chess-board"></i> ${hasBm ? "Ouvrir la Battlemap Tactique" : "Générer la Battlemap Tactique"}
@@ -593,6 +608,73 @@ export class WestMarchesBrushApp extends ApplicationV2 {
       if (!scene) return;
       const journal = await ensurePoiJournal(scene, this.selectedKey);
       if (journal) journal.sheet.render({ force: true });
+    });
+
+    el.querySelector('[data-action="publishPoiRumor"]')?.addEventListener("click", async () => {
+      const scene = canvas?.scene;
+      const cells = scene?.getFlag(MODULE_ID, "cells");
+      const cell = cells?.[this.selectedKey];
+      const atlasMeta = getAtlasMeta(scene);
+      if (!scene || !cell?.poi || !atlasMeta) return;
+
+      if (hasPublishedRumorForHex(atlasMeta.atlasId, cell.wq, cell.wr)) {
+        openBastionBoard({ tab: "rumors" });
+        return;
+      }
+
+      const bDef = BIOMES[cell.biome] || BIOMES.plains;
+      const defaultTitle = cell.explored ? cell.poi.name : `Rumeur — ${bDef.label}`;
+      const dirHint = computeRumorDirectionHint(cell.wq, cell.wr);
+      const esc = foundry.utils.escapeHTML;
+
+      const formRes = await DialogV2.input({
+        window: { title: "Diffuser une Rumeur à la Taverne" },
+        content: `
+          <div class="wma-field">
+            <label for="wma-pr-title">Intitulé affiché aux joueurs</label>
+            <input type="text" id="wma-pr-title" name="title" value="${esc(defaultTitle)}">
+          </div>
+          <div class="wma-field-row">
+            <div class="wma-field">
+              <label for="wma-pr-source">Source / PNJ</label>
+              <input type="text" id="wma-pr-source" name="sourceName" value="Tavernier / Éclaireur">
+            </div>
+            <div class="wma-field">
+              <label for="wma-pr-reward">Prime / Enjeu (optionnel)</label>
+              <input type="text" id="wma-pr-reward" name="reward" placeholder="Ex: 200 po / Carte">
+            </div>
+          </div>
+          <div class="wma-field">
+            <label for="wma-pr-dir">Piste directionnelle (sans spoiler)</label>
+            <input type="text" id="wma-pr-dir" name="directionHint" value="${esc(dirHint)}">
+          </div>
+          <div class="wma-field">
+            <label for="wma-pr-text">Texte de la rumeur</label>
+            <textarea id="wma-pr-text" name="rumorText" rows="3">${esc(cell.poi.rumor || "")}</textarea>
+          </div>
+        `,
+        ok: {
+          label: "Publier au Bastion",
+          icon: "fa-solid fa-beer-mug-empty"
+        }
+      });
+
+      if (!formRes) return;
+      await dispatchBastionAction("addRumor", {
+        title: formRes.title || defaultTitle,
+        sourceName: formRes.sourceName || "Tavernier",
+        reward: formRes.reward || "",
+        directionHint: formRes.directionHint ?? dirHint,
+        biomeLabel: bDef.label,
+        dangerTier: cell.poi.dangerTier || "",
+        rumorText: formRes.rumorText || cell.poi.rumor || "",
+        targetHash: computeTargetHash(atlasMeta.atlasId, cell.wq, cell.wr),
+        coords: cell.explored ? { sceneId: scene.id, wq: cell.wq, wr: cell.wr } : null,
+        status: cell.explored ? "verified" : "active",
+        isPlayerTip: false
+      });
+      ui.notifications?.info("Rumeur publiée sur le Tableau du Bastion !");
+      this.render({ force: true });
     });
 
     el.querySelector('[data-action="jumpCoords"]')?.addEventListener("click", () => {

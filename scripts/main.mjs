@@ -2,9 +2,16 @@
  * West Marches: Generative Atlas & Battlemaps — Main Entry Point (Foundry VTT v14.371+)
  */
 
+import { WestMarchesBastionBoardApp, openBastionBoard } from "./apps/bastion-board-app.mjs";
 import { WestMarchesBrushApp } from "./apps/brush-hud.mjs";
 import { WestMarchesPlayerNoteApp, createSharedPlayerNote } from "./apps/player-note-app.mjs";
 import { WestMarchesStudioApp } from "./apps/studio-app.mjs";
+import {
+  DEFAULT_BOARD_DATA,
+  handleBastionSocketAction,
+  scheduleRosterSync,
+  syncGuildRosterSnapshots
+} from "./bastion-board-store.mjs";
 import { WestMarchesOverlayLayer } from "./canvas/overlay-layer.mjs";
 import {
   BIOMES,
@@ -92,6 +99,18 @@ Hooks.once("init", () => {
     type: Boolean,
     default: true,
     onChange: () => canvas?.westMarchesAtlas?.refreshOverlay()
+  });
+
+  game.settings.register(MODULE_ID, "bastionBoardData", {
+    name: "Bastion Board Data",
+    scope: "world",
+    config: false,
+    type: Object,
+    default: DEFAULT_BOARD_DATA,
+    onChange: () => {
+      foundry.applications.instances.get("west-marches-bastion-board")?.render({ force: true });
+      foundry.applications.instances.get("west-marches-brush-hud")?.render({ force: true });
+    }
   });
 });
 
@@ -259,6 +278,8 @@ Hooks.once("ready", async () => {
   game.socket?.on(SOCKET_NAME, async (msg) => {
     if (msg?.action === "createPlayerNote" && isResponsibleGM()) {
       await createSharedPlayerNote(msg.payload);
+    } else if (msg?.action === "bastionBoardAction" && isResponsibleGM()) {
+      await handleBastionSocketAction(msg);
     }
   });
 
@@ -274,6 +295,7 @@ Hooks.once("ready", async () => {
       transferPartyToRegion,
       listAtlasRegions,
       syncRegionBorderNotes,
+      openBastionBoard,
       openStudio: () => toggleApp(WestMarchesStudioApp, "west-marches-studio"),
       openBrushHud: () => toggleApp(WestMarchesBrushApp, "west-marches-brush-hud")
     };
@@ -282,6 +304,7 @@ Hooks.once("ready", async () => {
   await migrateExistingOverworldScenes().catch((err) => {
     console.error("West Marches Atlas | Migration error:", err);
   });
+  await syncGuildRosterSnapshots().catch(() => {});
 });
 
 // Wire Alt + Left-Click quick-inspect shortcut on Overworld scenes & refresh open Studio HUD
@@ -317,6 +340,16 @@ Hooks.on("getSceneControlButtons", (controls) => {
     button: true,
     visible: Boolean(game.user?.isGM),
     onChange: () => toggleApp(WestMarchesStudioApp, "west-marches-studio")
+  };
+
+  tokenTools.westMarchesBastionBoard = {
+    name: "westMarchesBastionBoard",
+    title: "WMA.Controls.BastionBoard",
+    icon: "fa-solid fa-beer-mug-empty",
+    order: Object.keys(tokenTools).length,
+    button: true,
+    visible: true,
+    onChange: () => toggleApp(WestMarchesBastionBoardApp, "west-marches-bastion-board")
   };
 
   if (isOverworld) {
@@ -368,6 +401,34 @@ Hooks.on("renderSceneDirectory", (_app, html) => {
   btn.innerHTML = `<i class="fa-solid fa-compass"></i> Atlas West Marches`;
   btn.addEventListener("click", () => toggleApp(WestMarchesStudioApp, "west-marches-studio"));
   headerActions.appendChild(btn);
+});
+
+// Inject "Tableau du Bastion" header button in ActorDirectory sidebar for all Players & GMs
+Hooks.on("renderActorDirectory", (_app, html) => {
+  const root = html instanceof HTMLElement ? html : html?.[0];
+  const headerActions = root?.querySelector(".header-actions");
+  if (!headerActions || headerActions.querySelector(".wma-bastion-dir-btn")) return;
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "wma-dir-btn wma-bastion-dir-btn";
+  btn.innerHTML = `<i class="fa-solid fa-shield-halved"></i> Tableau du Bastion`;
+  btn.addEventListener("click", () => toggleApp(WestMarchesBastionBoardApp, "west-marches-bastion-board"));
+  headerActions.appendChild(btn);
+});
+
+// Keep Bastion Guild Roster snapshots automatically synced when PCs level up or change items/portraits
+Hooks.on("updateActor", (actor) => {
+  if (isResponsibleGM() && actor?.type === "character") scheduleRosterSync();
+});
+Hooks.on("createItem", (item) => {
+  if (isResponsibleGM() && item?.parent?.type === "character") scheduleRosterSync();
+});
+Hooks.on("updateItem", (item) => {
+  if (isResponsibleGM() && item?.parent?.type === "character") scheduleRosterSync();
+});
+Hooks.on("deleteItem", (item) => {
+  if (isResponsibleGM() && item?.parent?.type === "character") scheduleRosterSync();
 });
 
 // Auto-reveal hex when a player-owned, Party/Group, or Friendly token is placed or moved onto an Overworld hex
@@ -448,6 +509,13 @@ Hooks.on("renderChatMessageHTML", (_message, html) => {
       } finally {
         btn.disabled = false;
       }
+    });
+  }
+  for (const btn of root.querySelectorAll(".wma-chat-open-bastion")) {
+    if (btn.dataset.wmaBound) continue;
+    btn.dataset.wmaBound = "1";
+    btn.addEventListener("click", () => {
+      openBastionBoard({ tab: btn.dataset.tab || "rumors" });
     });
   }
 });

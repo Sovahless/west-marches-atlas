@@ -2,7 +2,7 @@
   "id": "west-marches-atlas",
   "title": "West Marches: Generative Atlas & Battlemaps",
   "description": "Generative seeded hexcrawl overworld maps, progressive exploration fog of war, biome-aware POIs & Journals, GM brush tools, shared player expedition notes, and 1-click linked tactical square battlemaps for Foundry VTT v14.",
-  "version": "1.1.3",
+  "version": "1.2.0",
   "compatibility": {
     "minimum": "14",
     "verified": "14.371"
@@ -37,7 +37,7 @@
   "socket": true,
   "url": "https://github.com/Sovahless/west-marches-atlas",
   "manifest": "https://github.com/Sovahless/west-marches-atlas/releases/latest/download/module.json",
-  "download": "https://github.com/Sovahless/west-marches-atlas/releases/download/v1.1.3/west-marches-atlas.zip",
+  "download": "https://github.com/Sovahless/west-marches-atlas/releases/download/v1.2.0/west-marches-atlas.zip",
   "relationships": {
     "systems": [],
     "requires": [],

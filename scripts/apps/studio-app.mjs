@@ -15,6 +15,7 @@ import {
   transferPartyToRegion
 } from "../generator/region-manager.mjs";
 import { expandWorldData, generateWorldData, reorganizeWorldBiomes } from "../generator/world-gen.mjs";
+import { openBastionBoard } from "./bastion-board-app.mjs";
 import { WestMarchesBrushApp } from "./brush-hud.mjs";
 
 const { ApplicationV2 } = foundry.applications.api;
@@ -145,6 +146,9 @@ export class WestMarchesStudioApp extends ApplicationV2 {
         <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px;">
           <button type="button" class="wma-btn wma-btn-primary" data-action="openInspector">
             <i class="fa-solid fa-magnifying-glass-location"></i> Ouvrir l'Inspecteur de Cases &amp; Pinceaux (Battlemaps)
+          </button>
+          <button type="button" class="wma-btn" data-action="openBastionBoard">
+            <i class="fa-solid fa-beer-mug-empty"></i> Tableau du Bastion (Rumeurs, Expéditions &amp; Membres)
           </button>
           <button type="button" class="wma-btn" data-action="reorganizeBiomes" title="Recalcule des régions cohérentes sur les cases non verrouillées en gardant vos POIs et l'exploration">
             <i class="fa-solid fa-earth-europe"></i> Lisser / Régénérer des Biomes Cohérents (Garder Verrous 🔒)
@@ -472,6 +476,10 @@ export class WestMarchesStudioApp extends ApplicationV2 {
         }
       });
     }
+
+    el.querySelector('[data-action="openBastionBoard"]')?.addEventListener("click", () => {
+      openBastionBoard({ tab: "rumors" });
+    });
 
     el.querySelector('[data-action="openInspector"]')?.addEventListener("click", () => {
       const existing = foundry.applications.instances.get("west-marches-brush-hud");

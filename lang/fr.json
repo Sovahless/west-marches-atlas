@@ -5,6 +5,7 @@
       "Studio": "Studio West Marches (Générer / Étendre)",
       "BrushHud": "Éditeur au Pinceau & Inspecteur d'Hex",
       "PlayerNote": "Épingler une Note d'Expédition",
+      "BastionBoard": "Tableau du Bastion (Rumeurs, Expéditions & Membres)",
       "ReturnOverworld": "Retour à l'Atlas West Marches"
     },
     "Settings": {
@@ -84,6 +85,9 @@
         "fog": "Brouillard",
         "lock": "Verrou/Zone"
       }
+    },
+    "Bastion": {
+      "Title": "Tableau du Bastion — Rumeurs, Expéditions & Membres"
     }
   }
 }

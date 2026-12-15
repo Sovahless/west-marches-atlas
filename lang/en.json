@@ -5,6 +5,7 @@
       "Studio": "West Marches Studio (Generate / Expand)",
       "BrushHud": "GM Brush Editor & Hex Inspector",
       "PlayerNote": "Pin Expedition Note",
+      "BastionBoard": "Bastion Board (Rumors, Expeditions & Members)",
       "ReturnOverworld": "Return to West Marches Atlas"
     },
     "Settings": {
@@ -84,6 +85,9 @@
         "fog": "Fog",
         "lock": "Lock/Zone"
       }
+    },
+    "Bastion": {
+      "Title": "Bastion Board — Tavern Rumors, Expeditions & Guild Roster"
     }
   }
 }

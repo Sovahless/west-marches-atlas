@@ -16,6 +16,7 @@ import {
   offsetToWorldAxial,
   worldAxialToOffset
 } from "../constants.mjs";
+import { autoVerifyRumorsForCells } from "../bastion-board-store.mjs";
 import { cyrb128 } from "./noise.mjs";
 import { bakeOverworldBackground } from "./overworld-baker.mjs";
 import { syncWorldJournalsAndNotes } from "./poi-gen.mjs";
@@ -175,6 +176,7 @@ export async function revealHexAndNotify(scene, wq, wr, includeNeighbors = false
     });
   }
 
+  await autoVerifyRumorsForCells(scene, newlyRevealed).catch(() => {});
   return true;
 }
 
